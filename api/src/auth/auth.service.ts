@@ -193,6 +193,15 @@ export class AuthService implements OnModuleInit {
         branchName: "Factory Floor",
         city: "Faisalabad",
       },
+      {
+        systemType: "taqreeb",
+        name: "Taqreeb Demo Hall",
+        adminEmail: "admin.taqreeb@hall.demo",
+        adminName: "Taqreeb Admin",
+        branchCode: "TQ-HQ",
+        branchName: "Main Hall",
+        city: "Lahore",
+      },
     ];
 
     for (const biz of systemBusinesses) {

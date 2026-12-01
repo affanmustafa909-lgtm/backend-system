@@ -23,6 +23,7 @@ export * from "./store";
 export * from "./education";
 export * from "./embroidery";
 export * from "./factory";
+export * from "./taqreeb";
 export * from "./security";
 export * from "./refresh-tokens";
 export * from "./tax-authority";

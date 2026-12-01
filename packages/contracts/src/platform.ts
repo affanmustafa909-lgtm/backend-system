@@ -16,6 +16,7 @@ export const SYSTEM_TYPES = [
   "education",
   "mobizone",
   "embroidery",
+  "taqreeb",
 ] as const;
 
 export const systemTypeSchema = z.enum(SYSTEM_TYPES);
@@ -48,6 +49,7 @@ export const SYSTEM_TYPE_LABELS: Record<SystemType, string> = {
   education: "EducationFlow Management System",
   mobizone: "MobiZone ERP",
   embroidery: "Embroidery Factory Management System",
+  taqreeb: "Taqreeb Hall Management",
 };
 
 /** Restaurant POS APIs also serve Ice Cream Bar tenants. */

@@ -23,6 +23,7 @@ import { PharmacyModule } from "./pharmacy/pharmacy.module";
 import { StoreModule } from "./store/store.module";
 import { EducationModule } from "./education/education.module";
 import { EmbroideryModule } from "./embroidery/embroidery.module";
+import { TaqreebModule } from "./taqreeb/taqreeb.module";
 import { SecurityModule } from "./security/security.module";
 import { TablesModule } from "./tables/tables.module";
 import { UsersModule } from "./users/users.module";
@@ -75,6 +76,7 @@ import { ReportsModule } from "./reports/reports.module";
     StoreModule,
     EducationModule,
     EmbroideryModule,
+    TaqreebModule,
     TaxAuthorityModule,
     PrintingModule,
     ReportsModule,

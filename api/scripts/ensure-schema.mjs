@@ -30,6 +30,9 @@ const FACTORY_SCHEMA_FILES = [
   "ensure_factory_extra_modules.sql",
 ];
 
+/** Taqreeb hall / booking DDL. */
+const TAQREEB_SCHEMA_FILES = ["ensure_taqreeb_tables.sql"];
+
 const STATEMENTS = [
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_set_password text`,
   `ALTER TABLE organization_memberships ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true`,
@@ -1722,6 +1725,20 @@ function loadFactorySchemaSql(appRoot) {
   return chunks;
 }
 
+function loadTaqreebSchemaSql(appRoot) {
+  const sqlDir = join(appRoot, "packages", "database-pg", "sql");
+  const chunks = [];
+  for (const file of TAQREEB_SCHEMA_FILES) {
+    const path = join(sqlDir, file);
+    if (!existsSync(path)) {
+      console.warn(`[ensure-schema] taqreeb SQL missing: ${path}`);
+      continue;
+    }
+    chunks.push(`-- ${file}\n${readFileSync(path, "utf8")}`);
+  }
+  return chunks;
+}
+
 export function ensureCriticalSchema() {
   const databaseUrl = process.env.DATABASE_URL?.trim();
   if (!databaseUrl) {
@@ -1736,6 +1753,7 @@ export function ensureCriticalSchema() {
   const educationSqlChunks = loadEducationSchemaSql(appRoot);
   const embroiderySqlChunks = loadEmbroiderySchemaSql(appRoot);
   const factorySqlChunks = loadFactorySchemaSql(appRoot);
+  const taqreebSqlChunks = loadTaqreebSchemaSql(appRoot);
 
   const runner = `
 const { Client } = require("pg");
@@ -1743,6 +1761,7 @@ const statements = ${JSON.stringify(STATEMENTS)};
 const educationChunks = ${JSON.stringify(educationSqlChunks)};
 const embroideryChunks = ${JSON.stringify(embroiderySqlChunks)};
 const factoryChunks = ${JSON.stringify(factorySqlChunks)};
+const taqreebChunks = ${JSON.stringify(taqreebSqlChunks)};
 function stripSsl(raw) {
   try {
     const url = new URL(raw);
@@ -1843,6 +1862,26 @@ function stripSsl(raw) {
         console.log("[ensure-schema] OK: factory schema chunk", chunk.slice(0, 40).replace(/\\n/g, " "));
       } catch (err) {
         console.warn("[ensure-schema] factory skip:", err && err.message ? err.message : err);
+      }
+    }
+  }
+
+  let taqreebPresent = false;
+  try {
+    const reg = await client.query("select to_regclass('public.taqreeb_halls') as present");
+    taqreebPresent = Boolean(reg.rows[0] && reg.rows[0].present);
+  } catch {
+    taqreebPresent = false;
+  }
+  if (taqreebPresent) {
+    console.log("[ensure-schema] taqreeb_halls present — skip taqreeb SQL chunks");
+  } else {
+    for (const chunk of taqreebChunks) {
+      try {
+        await client.query(chunk);
+        console.log("[ensure-schema] OK: taqreeb schema chunk", chunk.slice(0, 40).replace(/\\n/g, " "));
+      } catch (err) {
+        console.warn("[ensure-schema] taqreeb skip:", err && err.message ? err.message : err);
       }
     }
   }
