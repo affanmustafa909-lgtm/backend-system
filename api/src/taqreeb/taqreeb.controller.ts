@@ -16,6 +16,7 @@ import {
   createTaqreebBookingSchema,
   createTaqreebCommunicationSchema,
   createTaqreebCustomerSchema,
+  createTaqreebDayMarkSchema,
   createTaqreebEmployeeSchema,
   createTaqreebExpenseSchema,
   createTaqreebHallSchema,
@@ -387,6 +388,48 @@ export class TaqreebController {
   @RequirePermissions("taqreeb.manage", "*")
   createPerformance(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
     return this.taqreeb.createPerformance(this.orgId(user), createTaqreebPerformanceSchema.parse(body));
+  }
+
+  @Get("day-marks")
+  @RequirePermissions("taqreeb.read", "taqreeb.manage", "*")
+  listDayMarks(
+    @CurrentUser() user: AccessJwtPayload,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+    @Query("hallId") hallId?: string,
+    @Query("branchId") branchId?: string,
+  ) {
+    return this.taqreeb.listDayMarks(this.orgId(user), {
+      from: from?.trim(),
+      to: to?.trim(),
+      hallId: this.optionalUuidQuery(hallId, "hallId"),
+      branchId: this.optionalUuidQuery(branchId, "branchId"),
+    });
+  }
+
+  @Post("day-marks")
+  @RequirePermissions("taqreeb.manage", "*")
+  createDayMark(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    return this.taqreeb.createDayMark(this.orgId(user), createTaqreebDayMarkSchema.parse(body));
+  }
+
+  @Delete("day-marks/:id")
+  @RequirePermissions("taqreeb.manage", "*")
+  deleteDayMark(@CurrentUser() user: AccessJwtPayload, @Param("id") id: string) {
+    return this.taqreeb.deleteDayMark(this.orgId(user), this.requireUuidParam(id, "day mark id"));
+  }
+
+  @Post("day-marks/unmark")
+  @RequirePermissions("taqreeb.manage", "*")
+  unmarkDay(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    const parsed = z
+      .object({
+        markDate: z.string().min(8),
+        kind: z.string().optional(),
+        hallId: z.string().uuid().optional().nullable(),
+      })
+      .parse(body);
+    return this.taqreeb.unmarkDay(this.orgId(user), parsed);
   }
 
   @Get("customers/:customerId/communications")

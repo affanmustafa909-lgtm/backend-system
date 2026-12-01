@@ -17,6 +17,7 @@ import {
   createTaqreebLeaveSchema,
   createTaqreebPaymentSchema,
   createTaqreebPayrollSchema,
+  createTaqreebDayMarkSchema,
   createTaqreebPerformanceSchema,
   sendTaqreebNotificationSchema,
   updateTaqreebBookingSchema,
@@ -27,6 +28,7 @@ import {
   type CreateTaqreebBooking,
   type CreateTaqreebCommunication,
   type CreateTaqreebCustomer,
+  type CreateTaqreebDayMark,
   type CreateTaqreebEmployee,
   type CreateTaqreebExpense,
   type CreateTaqreebHall,
@@ -41,6 +43,7 @@ import {
   taqreebBookings,
   taqreebCommunications,
   taqreebCustomers,
+  taqreebDayMarks,
   taqreebEmployees,
   taqreebExpenses,
   taqreebHalls,
@@ -901,6 +904,120 @@ export class TaqreebService {
       .returning();
     if (!row) throw new BadRequestException("Failed to record performance");
     return this.mapPerformance(row);
+  }
+
+  // ── Calendar day marks (mark / unmark) ───────────────────
+
+  async listDayMarks(
+    organizationId: string,
+    opts: { from?: string; to?: string; hallId?: string; branchId?: string },
+  ) {
+    const conds: SQL[] = [eq(taqreebDayMarks.organizationId, organizationId)];
+    if (opts.from) conds.push(gte(taqreebDayMarks.markDate, opts.from.slice(0, 10)));
+    if (opts.to) conds.push(lte(taqreebDayMarks.markDate, opts.to.slice(0, 10)));
+    if (opts.hallId) conds.push(eq(taqreebDayMarks.hallId, opts.hallId));
+    if (opts.branchId) conds.push(eq(taqreebDayMarks.branchId, opts.branchId));
+    const rows = await this.db
+      .select()
+      .from(taqreebDayMarks)
+      .where(and(...conds))
+      .orderBy(taqreebDayMarks.markDate);
+    return rows.map((r) => ({
+      id: r.id,
+      branchId: r.branchId,
+      hallId: r.hallId,
+      markDate: r.markDate,
+      kind: r.kind,
+      note: r.note,
+      createdAt: iso(r.createdAt),
+    }));
+  }
+
+  async createDayMark(organizationId: string, input: CreateTaqreebDayMark) {
+    const data = createTaqreebDayMarkSchema.parse(input);
+    const markDate = data.markDate.slice(0, 10);
+    const hallId = data.hallId ?? null;
+    const existing = await this.db
+      .select({ id: taqreebDayMarks.id })
+      .from(taqreebDayMarks)
+      .where(
+        and(
+          eq(taqreebDayMarks.organizationId, organizationId),
+          eq(taqreebDayMarks.markDate, markDate),
+          eq(taqreebDayMarks.kind, data.kind),
+          hallId
+            ? eq(taqreebDayMarks.hallId, hallId)
+            : sql`${taqreebDayMarks.hallId} is null`,
+        ),
+      )
+      .limit(1);
+    if (existing[0]) {
+      const [row] = await this.db
+        .update(taqreebDayMarks)
+        .set({ note: data.note ?? null, branchId: data.branchId ?? null })
+        .where(eq(taqreebDayMarks.id, existing[0].id))
+        .returning();
+      return {
+        id: row!.id,
+        branchId: row!.branchId,
+        hallId: row!.hallId,
+        markDate: row!.markDate,
+        kind: row!.kind,
+        note: row!.note,
+        createdAt: iso(row!.createdAt),
+        updated: true,
+      };
+    }
+    const [row] = await this.db
+      .insert(taqreebDayMarks)
+      .values({
+        organizationId,
+        branchId: data.branchId ?? null,
+        hallId,
+        markDate,
+        kind: data.kind,
+        note: data.note ?? null,
+      })
+      .returning();
+    if (!row) throw new BadRequestException("Failed to mark day");
+    return {
+      id: row.id,
+      branchId: row.branchId,
+      hallId: row.hallId,
+      markDate: row.markDate,
+      kind: row.kind,
+      note: row.note,
+      createdAt: iso(row.createdAt),
+      updated: false,
+    };
+  }
+
+  async deleteDayMark(organizationId: string, id: string) {
+    const [row] = await this.db
+      .delete(taqreebDayMarks)
+      .where(and(eq(taqreebDayMarks.id, id), eq(taqreebDayMarks.organizationId, organizationId)))
+      .returning({ id: taqreebDayMarks.id });
+    if (!row) throw new NotFoundException("Day mark not found");
+    return { deleted: true, id: row.id };
+  }
+
+  async unmarkDay(
+    organizationId: string,
+    opts: { markDate: string; kind?: string; hallId?: string | null },
+  ) {
+    const markDate = opts.markDate.slice(0, 10);
+    const conds: SQL[] = [
+      eq(taqreebDayMarks.organizationId, organizationId),
+      eq(taqreebDayMarks.markDate, markDate),
+    ];
+    if (opts.kind) conds.push(eq(taqreebDayMarks.kind, opts.kind));
+    if (opts.hallId) conds.push(eq(taqreebDayMarks.hallId, opts.hallId));
+    else if (opts.hallId === null) conds.push(sql`${taqreebDayMarks.hallId} is null`);
+    const rows = await this.db
+      .delete(taqreebDayMarks)
+      .where(and(...conds))
+      .returning({ id: taqreebDayMarks.id });
+    return { deleted: rows.length, ids: rows.map((r) => r.id) };
   }
 
   // ── Communications & notifications ───────────────────────

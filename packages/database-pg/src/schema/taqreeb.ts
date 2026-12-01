@@ -201,3 +201,17 @@ export const taqreebNotifications = pgTable("taqreeb_notifications", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp("sent_at", { withTimezone: true }),
 });
+
+/** Calendar day marks — blocked / hold / payment_due / paid */
+export const taqreebDayMarks = pgTable("taqreeb_day_marks", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  branchId: uuid("branch_id").references(() => popsBranches.id, { onDelete: "set null" }),
+  hallId: uuid("hall_id").references(() => taqreebHalls.id, { onDelete: "cascade" }),
+  markDate: text("mark_date").notNull(),
+  kind: text("kind").notNull().default("blocked"),
+  note: text("note"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

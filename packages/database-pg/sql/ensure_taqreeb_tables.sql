@@ -158,3 +158,26 @@ CREATE TABLE IF NOT EXISTS taqreeb_notifications (
   created_at timestamptz NOT NULL DEFAULT now(),
   sent_at timestamptz
 );
+
+-- Calendar day marks: blocked / hold / payment_due / paid (mark & unmark)
+CREATE TABLE IF NOT EXISTS taqreeb_day_marks (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  branch_id uuid REFERENCES pops_branches(id) ON DELETE SET NULL,
+  hall_id uuid REFERENCES taqreeb_halls(id) ON DELETE CASCADE,
+  mark_date text NOT NULL,
+  kind text NOT NULL DEFAULT 'blocked',
+  note text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS taqreeb_day_marks_org_date_idx
+  ON taqreeb_day_marks (organization_id, mark_date);
+
+CREATE UNIQUE INDEX IF NOT EXISTS taqreeb_day_marks_unique_idx
+  ON taqreeb_day_marks (
+    organization_id,
+    mark_date,
+    kind,
+    coalesce(hall_id, '00000000-0000-0000-0000-000000000000'::uuid)
+  );

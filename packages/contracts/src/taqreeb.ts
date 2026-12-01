@@ -140,6 +140,18 @@ export const sendTaqreebNotificationSchema = z.object({
   payloadJson: z.string().max(8000).optional().nullable(),
 });
 
+export const taqreebDayMarkKinds = ["blocked", "hold", "payment_due", "paid"] as const;
+export const taqreebDayMarkKindSchema = z.enum(taqreebDayMarkKinds);
+
+export const createTaqreebDayMarkSchema = z.object({
+  markDate: z.string().min(8).max(32),
+  kind: taqreebDayMarkKindSchema.default("blocked"),
+  hallId: z.string().uuid().optional().nullable(),
+  branchId: z.string().uuid().optional().nullable(),
+  note: z.string().max(1000).optional().nullable(),
+});
+export type CreateTaqreebDayMark = z.infer<typeof createTaqreebDayMarkSchema>;
+
 export const updateTaqreebHallSchema = createTaqreebHallSchema.partial();
 export const updateTaqreebCustomerSchema = createTaqreebCustomerSchema.partial();
 export const updateTaqreebEmployeeSchema = createTaqreebEmployeeSchema.partial();
