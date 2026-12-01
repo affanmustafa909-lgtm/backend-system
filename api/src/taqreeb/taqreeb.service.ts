@@ -137,16 +137,64 @@ export class TaqreebService {
         ),
       );
 
+    const now = new Date();
+    const [upcomingRow] = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(taqreebBookings)
+      .where(
+        and(
+          ...bookingConds,
+          gte(taqreebBookings.startsAt, now),
+          ne(taqreebBookings.status, "cancelled"),
+        ),
+      );
+
+    const [activeHallsRow] = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(taqreebHalls)
+      .where(and(...hallConds, eq(taqreebHalls.active, true)));
+
+    const [pendingPay] = await this.db
+      .select({ total: sql<string>`coalesce(sum(${taqreebPayments.amountPkr}), 0)` })
+      .from(taqreebPayments)
+      .where(
+        and(
+          eq(taqreebPayments.organizationId, organizationId),
+          sql`${taqreebPayments.status} in ('pending', 'partial')`,
+        ),
+      );
+
+    const hallRows = await this.listHalls(organizationId, branchId);
+    const recentBookings = await this.listBookings(organizationId, {
+      branchId,
+      from: undefined,
+      to: undefined,
+    });
+
+    const paymentsPkr = num(paymentsSum[0]?.total);
+    const expensesPkr = num(expensesSum[0]?.total);
+
     return {
       halls: halls[0]?.count ?? 0,
+      hallCount: halls[0]?.count ?? 0,
+      activeHalls: activeHallsRow?.count ?? 0,
       customers: customers[0]?.count ?? 0,
       bookingsTotal: bookings[0]?.total ?? 0,
+      bookingCount: bookings[0]?.total ?? 0,
       bookingsConfirmed: bookings[0]?.confirmed ?? 0,
+      confirmedCount: bookings[0]?.confirmed ?? 0,
       bookingsInquiry: bookings[0]?.inquiry ?? 0,
       bookingsToday: todayBookings?.count ?? 0,
-      paymentsPkr: num(paymentsSum[0]?.total),
-      expensesPkr: num(expensesSum[0]?.total),
-      profitPkr: num(paymentsSum[0]?.total) - num(expensesSum[0]?.total),
+      upcomingCount: upcomingRow?.count ?? 0,
+      paymentsPkr,
+      collectedPkr: paymentsPkr,
+      revenuePkr: paymentsPkr,
+      pendingPkr: num(pendingPay?.total),
+      expensesPkr,
+      expensePkr: expensesPkr,
+      profitPkr: paymentsPkr - expensesPkr,
+      hallsList: hallRows,
+      recentBookings: recentBookings.slice(0, 12),
     };
   }
 
