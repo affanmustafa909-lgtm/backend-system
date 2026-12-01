@@ -203,6 +203,8 @@ export const createTaqreebPosSaleSchema = z.object({
   branchId: z.string().uuid().optional().nullable(),
   recordPayment: z.boolean().default(true),
   sendToKitchen: z.boolean().default(true),
+  paymentMethod: taqreebPaymentMethodSchema.default("cash"),
+  cashReceivedPkr: z.number().min(0).optional().nullable(),
   lines: z.array(createTaqreebPosSaleLineSchema).min(1),
 });
 export type CreateTaqreebPosSale = z.infer<typeof createTaqreebPosSaleSchema>;

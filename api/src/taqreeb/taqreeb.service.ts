@@ -1508,7 +1508,7 @@ export class TaqreebService {
     { name: "Custom amount", category: "misc", pricePkr: 0, kitchenFlag: false, sortOrder: 6 },
   ];
 
-  async ensureDefaultPosItems(organizationId: string, branchId?: string | null) {
+  async ensureDefaultPosItems(organizationId: string, _branchId?: string | null) {
     const existing = await this.db
       .select({ id: taqreebPosItems.id })
       .from(taqreebPosItems)
@@ -1518,7 +1518,8 @@ export class TaqreebService {
     for (const item of TaqreebService.DEFAULT_POS_ITEMS) {
       await this.db.insert(taqreebPosItems).values({
         organizationId,
-        branchId: branchId ?? null,
+        // Org-wide catalog so every branch can sell the same banquet extras.
+        branchId: null,
         name: item.name,
         category: item.category,
         pricePkr: String(item.pricePkr),
@@ -1645,6 +1646,12 @@ export class TaqreebService {
       if (!customerName) customerName = booking.title;
     }
     const total = data.lines.reduce((sum, line) => sum + line.qty * line.unitPricePkr, 0);
+    const paymentMethod = data.paymentMethod ?? "cash";
+    const payBits = [`Paid ${paymentMethod}`];
+    if (data.cashReceivedPkr != null && data.cashReceivedPkr > 0) {
+      payBits.push(`tendered ${data.cashReceivedPkr}`);
+    }
+    const saleNote = [data.note?.trim() || null, payBits.join(" · ")].filter(Boolean).join(" · ") || null;
     const [sale] = await this.db
       .insert(taqreebPosSales)
       .values({
@@ -1655,7 +1662,7 @@ export class TaqreebService {
         customerName,
         totalPkr: String(total),
         status: "paid",
-        note: data.note ?? null,
+        note: saleNote,
       })
       .returning();
     if (!sale) throw new BadRequestException("Failed to create POS sale");
@@ -1677,7 +1684,7 @@ export class TaqreebService {
       const payment = await this.createPayment(organizationId, {
         bookingId: data.bookingId,
         amountPkr: total,
-        method: "cash",
+        method: paymentMethod,
         status: "paid",
         note: `POS sale ${sale.id.slice(0, 8)}`,
       });

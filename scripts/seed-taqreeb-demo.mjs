@@ -171,8 +171,8 @@ async function seedDomain(client, orgId, branchId) {
     for (const [name, category, price, kitchen, sort] of defaults) {
       await client.query(
         `insert into taqreeb_pos_items (id, organization_id, branch_id, name, category, price_pkr, kitchen_flag, active, sort_order)
-         values ($1,$2,$3,$4,$5,$6,$7,true,$8)`,
-        [randomUUID(), orgId, branchId, name, category, price, kitchen, sort],
+         values ($1,$2,null,$3,$4,$5,$6,true,$7)`,
+        [randomUUID(), orgId, name, category, price, kitchen, sort],
       );
     }
     console.log("Seeded POS catalog items");
