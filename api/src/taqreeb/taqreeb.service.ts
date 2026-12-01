@@ -459,11 +459,24 @@ export class TaqreebService {
     organizationId: string,
     opts: { from: string; to: string; hallId?: string },
   ) {
-    return this.listBookings(organizationId, {
+    const halls = await this.listHalls(organizationId);
+    const filteredHalls = opts.hallId ? halls.filter((h) => h.id === opts.hallId) : halls;
+    const bookings = await this.listBookings(organizationId, {
       hallId: opts.hallId,
       from: opts.from,
       to: opts.to,
     });
+    const byHall = new Map<string, typeof bookings>();
+    for (const b of bookings) {
+      const list = byHall.get(b.hallId) ?? [];
+      list.push(b);
+      byHall.set(b.hallId, list);
+    }
+    return filteredHalls.map((h) => ({
+      hallId: h.id,
+      hallName: h.name,
+      bookings: byHall.get(h.id) ?? [],
+    }));
   }
 
   async checkAvailability(
