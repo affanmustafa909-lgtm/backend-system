@@ -181,3 +181,66 @@ CREATE UNIQUE INDEX IF NOT EXISTS taqreeb_day_marks_unique_idx
     kind,
     coalesce(hall_id, '00000000-0000-0000-0000-000000000000'::uuid)
   );
+
+-- Banquet POS catalog
+CREATE TABLE IF NOT EXISTS taqreeb_pos_items (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  branch_id uuid REFERENCES pops_branches(id) ON DELETE SET NULL,
+  name text NOT NULL,
+  category text NOT NULL DEFAULT 'extras',
+  price_pkr numeric(14, 2) NOT NULL DEFAULT 0,
+  kitchen_flag boolean NOT NULL DEFAULT false,
+  active boolean NOT NULL DEFAULT true,
+  sort_order integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS taqreeb_pos_items_org_idx ON taqreeb_pos_items (organization_id);
+
+CREATE TABLE IF NOT EXISTS taqreeb_pos_sales (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  branch_id uuid REFERENCES pops_branches(id) ON DELETE SET NULL,
+  hall_id uuid NOT NULL REFERENCES taqreeb_halls(id) ON DELETE RESTRICT,
+  booking_id uuid REFERENCES taqreeb_bookings(id) ON DELETE SET NULL,
+  customer_name text,
+  total_pkr numeric(14, 2) NOT NULL DEFAULT 0,
+  status text NOT NULL DEFAULT 'paid',
+  note text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS taqreeb_pos_sales_org_hall_idx ON taqreeb_pos_sales (organization_id, hall_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS taqreeb_pos_sale_lines (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  sale_id uuid NOT NULL REFERENCES taqreeb_pos_sales(id) ON DELETE CASCADE,
+  item_id uuid REFERENCES taqreeb_pos_items(id) ON DELETE SET NULL,
+  label text NOT NULL,
+  qty integer NOT NULL DEFAULT 1,
+  unit_price_pkr numeric(14, 2) NOT NULL DEFAULT 0,
+  kitchen_flag boolean NOT NULL DEFAULT false
+);
+
+CREATE INDEX IF NOT EXISTS taqreeb_pos_sale_lines_sale_idx ON taqreeb_pos_sale_lines (sale_id);
+
+CREATE TABLE IF NOT EXISTS taqreeb_kitchen_tickets (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  branch_id uuid REFERENCES pops_branches(id) ON DELETE SET NULL,
+  hall_id uuid NOT NULL REFERENCES taqreeb_halls(id) ON DELETE RESTRICT,
+  booking_id uuid REFERENCES taqreeb_bookings(id) ON DELETE SET NULL,
+  sale_id uuid REFERENCES taqreeb_pos_sales(id) ON DELETE SET NULL,
+  title text NOT NULL,
+  notes text,
+  status text NOT NULL DEFAULT 'queued',
+  items_json text NOT NULL DEFAULT '[]',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS taqreeb_kitchen_tickets_org_hall_idx
+  ON taqreeb_kitchen_tickets (organization_id, hall_id, status, created_at DESC);

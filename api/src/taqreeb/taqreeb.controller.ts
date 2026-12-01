@@ -21,10 +21,13 @@ import {
   createTaqreebExpenseSchema,
   createTaqreebHallSchema,
   createTaqreebInvoiceSchema,
+  createTaqreebKitchenTicketSchema,
   createTaqreebLeaveSchema,
   createTaqreebPaymentSchema,
   createTaqreebPayrollSchema,
   createTaqreebPerformanceSchema,
+  createTaqreebPosItemSchema,
+  createTaqreebPosSaleSchema,
   sendTaqreebNotificationSchema,
   taqreebAiQuerySchema,
   updateTaqreebBookingSchema,
@@ -32,7 +35,9 @@ import {
   updateTaqreebEmployeeSchema,
   updateTaqreebExpenseSchema,
   updateTaqreebHallSchema,
+  updateTaqreebKitchenTicketSchema,
   updateTaqreebPaymentSchema,
+  updateTaqreebPosItemSchema,
 } from "@platform/contracts";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
@@ -508,5 +513,104 @@ export class TaqreebController {
   @RequirePermissions("taqreeb.read", "taqreeb.manage", "*")
   aiQuery(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
     return this.taqreeb.aiQuery(this.orgId(user), taqreebAiQuerySchema.parse(body));
+  }
+
+  // ── Banquet POS ──────────────────────────────────────────
+
+  @Get("pos/items")
+  @RequirePermissions("taqreeb.read", "taqreeb.manage", "*")
+  listPosItems(@CurrentUser() user: AccessJwtPayload, @Query("branchId") branchId?: string) {
+    return this.taqreeb.listPosItems(this.orgId(user), this.optionalUuidQuery(branchId, "branchId"));
+  }
+
+  @Post("pos/items")
+  @RequirePermissions("taqreeb.manage", "*")
+  createPosItem(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    return this.taqreeb.createPosItem(this.orgId(user), createTaqreebPosItemSchema.parse(body));
+  }
+
+  @Patch("pos/items/:id")
+  @RequirePermissions("taqreeb.manage", "*")
+  updatePosItem(
+    @CurrentUser() user: AccessJwtPayload,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return this.taqreeb.updatePosItem(
+      this.orgId(user),
+      this.requireUuidParam(id),
+      updateTaqreebPosItemSchema.parse(body),
+    );
+  }
+
+  @Get("pos/sales")
+  @RequirePermissions("taqreeb.read", "taqreeb.manage", "*")
+  listPosSales(
+    @CurrentUser() user: AccessJwtPayload,
+    @Query("hallId") hallId?: string,
+    @Query("bookingId") bookingId?: string,
+    @Query("branchId") branchId?: string,
+  ) {
+    return this.taqreeb.listPosSales(this.orgId(user), {
+      hallId: this.optionalUuidQuery(hallId, "hallId"),
+      bookingId: this.optionalUuidQuery(bookingId, "bookingId"),
+      branchId: this.optionalUuidQuery(branchId, "branchId"),
+    });
+  }
+
+  @Get("pos/sales/:id")
+  @RequirePermissions("taqreeb.read", "taqreeb.manage", "*")
+  getPosSale(@CurrentUser() user: AccessJwtPayload, @Param("id") id: string) {
+    return this.taqreeb.getPosSale(this.orgId(user), this.requireUuidParam(id));
+  }
+
+  @Post("pos/sales")
+  @RequirePermissions("taqreeb.manage", "*")
+  createPosSale(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    return this.taqreeb.createPosSale(this.orgId(user), createTaqreebPosSaleSchema.parse(body));
+  }
+
+  // ── Kitchen tickets ──────────────────────────────────────
+
+  @Get("kitchen/tickets")
+  @RequirePermissions("taqreeb.read", "taqreeb.manage", "*")
+  listKitchenTickets(
+    @CurrentUser() user: AccessJwtPayload,
+    @Query("hallId") hallId?: string,
+    @Query("status") status?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+    @Query("branchId") branchId?: string,
+  ) {
+    return this.taqreeb.listKitchenTickets(this.orgId(user), {
+      hallId: this.optionalUuidQuery(hallId, "hallId"),
+      status: status?.trim() || undefined,
+      from,
+      to,
+      branchId: this.optionalUuidQuery(branchId, "branchId"),
+    });
+  }
+
+  @Post("kitchen/tickets")
+  @RequirePermissions("taqreeb.manage", "*")
+  createKitchenTicket(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    return this.taqreeb.createKitchenTicket(
+      this.orgId(user),
+      createTaqreebKitchenTicketSchema.parse(body),
+    );
+  }
+
+  @Patch("kitchen/tickets/:id")
+  @RequirePermissions("taqreeb.manage", "*")
+  updateKitchenTicket(
+    @CurrentUser() user: AccessJwtPayload,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return this.taqreeb.updateKitchenTicket(
+      this.orgId(user),
+      this.requireUuidParam(id),
+      updateTaqreebKitchenTicketSchema.parse(body),
+    );
   }
 }

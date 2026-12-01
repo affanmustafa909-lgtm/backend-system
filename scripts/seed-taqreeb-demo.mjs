@@ -155,7 +155,64 @@ async function seedDomain(client, orgId, branchId) {
     console.log("Seeded employee Sara Reception");
   }
 
-  void hallB;
+  const posCount = await client.query(
+    `select count(*)::int as c from taqreeb_pos_items where organization_id=$1`,
+    [orgId],
+  );
+  if ((posCount.rows[0]?.c ?? 0) === 0) {
+    const defaults = [
+      ["Decor add-on", "decor", 25000, false, 1],
+      ["Extra guests (per 50)", "guests", 35000, true, 2],
+      ["Stage lights", "av", 15000, false, 3],
+      ["Soft drinks tray", "catering", 8000, true, 4],
+      ["Live BBQ station", "catering", 55000, true, 5],
+      ["Custom amount", "misc", 0, false, 6],
+    ];
+    for (const [name, category, price, kitchen, sort] of defaults) {
+      await client.query(
+        `insert into taqreeb_pos_items (id, organization_id, branch_id, name, category, price_pkr, kitchen_flag, active, sort_order)
+         values ($1,$2,$3,$4,$5,$6,$7,true,$8)`,
+        [randomUUID(), orgId, branchId, name, category, price, kitchen, sort],
+      );
+    }
+    console.log("Seeded POS catalog items");
+  }
+
+  const kt = await client.query(
+    `select id from taqreeb_kitchen_tickets where organization_id=$1 limit 1`,
+    [orgId],
+  );
+  if (!kt.rows[0]) {
+    await client.query(
+      `insert into taqreeb_kitchen_tickets (id, organization_id, branch_id, hall_id, booking_id, title, notes, status, items_json)
+       values ($1,$2,$3,$4,$5,'Demo BBQ prep','Seed kitchen ticket','queued',$6)`,
+      [
+        randomUUID(),
+        orgId,
+        branchId,
+        hallA,
+        bookingId,
+        JSON.stringify([
+          { label: "Live BBQ station", qty: 1 },
+          { label: "Soft drinks tray", qty: 2 },
+        ]),
+      ],
+    );
+    if (hallB) {
+      await client.query(
+        `insert into taqreeb_kitchen_tickets (id, organization_id, branch_id, hall_id, title, notes, status, items_json)
+         values ($1,$2,$3,$4,'Garden canapés','Seed pavilion ticket','preparing',$5)`,
+        [
+          randomUUID(),
+          orgId,
+          branchId,
+          hallB,
+          JSON.stringify([{ label: "Canapé trays", qty: 4 }]),
+        ],
+      );
+    }
+    console.log("Seeded kitchen tickets");
+  }
 }
 
 async function main() {

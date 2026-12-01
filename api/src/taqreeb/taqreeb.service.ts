@@ -18,14 +18,19 @@ import {
   createTaqreebPaymentSchema,
   createTaqreebPayrollSchema,
   createTaqreebDayMarkSchema,
+  createTaqreebKitchenTicketSchema,
   createTaqreebPerformanceSchema,
+  createTaqreebPosItemSchema,
+  createTaqreebPosSaleSchema,
   sendTaqreebNotificationSchema,
   updateTaqreebBookingSchema,
   updateTaqreebCustomerSchema,
   updateTaqreebEmployeeSchema,
   updateTaqreebExpenseSchema,
   updateTaqreebHallSchema,
+  updateTaqreebKitchenTicketSchema,
   updateTaqreebPaymentSchema,
+  updateTaqreebPosItemSchema,
   type CreateTaqreebAttendance,
   type CreateTaqreebBooking,
   type CreateTaqreebCommunication,
@@ -35,10 +40,15 @@ import {
   type CreateTaqreebExpense,
   type CreateTaqreebHall,
   type CreateTaqreebInvoice,
+  type CreateTaqreebKitchenTicket,
   type CreateTaqreebLeave,
   type CreateTaqreebPayment,
   type CreateTaqreebPayroll,
   type CreateTaqreebPerformance,
+  type CreateTaqreebPosItem,
+  type CreateTaqreebPosSale,
+  type UpdateTaqreebKitchenTicket,
+  type UpdateTaqreebPosItem,
 } from "@platform/contracts";
 import {
   taqreebAttendance,
@@ -50,11 +60,15 @@ import {
   taqreebExpenses,
   taqreebHalls,
   taqreebInvoices,
+  taqreebKitchenTickets,
   taqreebLeave,
   taqreebNotifications,
   taqreebPayments,
   taqreebPayroll,
   taqreebPerformance,
+  taqreebPosItems,
+  taqreebPosSaleLines,
+  taqreebPosSales,
   type PlatformPgDb,
 } from "@platform/database-pg";
 import { SQL, and, desc, eq, gt, gte, like, lt, lte, ne, sql } from "drizzle-orm";
@@ -1474,6 +1488,364 @@ export class TaqreebService {
       channel: row.channel,
       summary: row.summary,
       createdAt: iso(row.createdAt),
+    };
+  }
+
+  // ── Banquet POS ──────────────────────────────────────────
+
+  private static readonly DEFAULT_POS_ITEMS: Array<{
+    name: string;
+    category: string;
+    pricePkr: number;
+    kitchenFlag: boolean;
+    sortOrder: number;
+  }> = [
+    { name: "Decor add-on", category: "decor", pricePkr: 25000, kitchenFlag: false, sortOrder: 1 },
+    { name: "Extra guests (per 50)", category: "guests", pricePkr: 35000, kitchenFlag: true, sortOrder: 2 },
+    { name: "Stage lights", category: "av", pricePkr: 15000, kitchenFlag: false, sortOrder: 3 },
+    { name: "Soft drinks tray", category: "catering", pricePkr: 8000, kitchenFlag: true, sortOrder: 4 },
+    { name: "Live BBQ station", category: "catering", pricePkr: 55000, kitchenFlag: true, sortOrder: 5 },
+    { name: "Custom amount", category: "misc", pricePkr: 0, kitchenFlag: false, sortOrder: 6 },
+  ];
+
+  async ensureDefaultPosItems(organizationId: string, branchId?: string | null) {
+    const existing = await this.db
+      .select({ id: taqreebPosItems.id })
+      .from(taqreebPosItems)
+      .where(eq(taqreebPosItems.organizationId, organizationId))
+      .limit(1);
+    if (existing[0]) return;
+    for (const item of TaqreebService.DEFAULT_POS_ITEMS) {
+      await this.db.insert(taqreebPosItems).values({
+        organizationId,
+        branchId: branchId ?? null,
+        name: item.name,
+        category: item.category,
+        pricePkr: String(item.pricePkr),
+        kitchenFlag: item.kitchenFlag,
+        active: true,
+        sortOrder: item.sortOrder,
+      });
+    }
+  }
+
+  async listPosItems(organizationId: string, branchId?: string) {
+    await this.ensureDefaultPosItems(organizationId, branchId);
+    const conds: SQL[] = [eq(taqreebPosItems.organizationId, organizationId)];
+    if (branchId) conds.push(eq(taqreebPosItems.branchId, branchId));
+    const rows = await this.db
+      .select()
+      .from(taqreebPosItems)
+      .where(and(...conds))
+      .orderBy(taqreebPosItems.sortOrder);
+    return rows.map((r) => this.mapPosItem(r));
+  }
+
+  private async requireHall(organizationId: string, hallId: string) {
+    const [row] = await this.db
+      .select()
+      .from(taqreebHalls)
+      .where(and(eq(taqreebHalls.id, hallId), eq(taqreebHalls.organizationId, organizationId)))
+      .limit(1);
+    if (!row) throw new NotFoundException("Hall not found");
+    return this.mapHall(row);
+  }
+
+  async createPosItem(organizationId: string, input: CreateTaqreebPosItem) {
+    const data = createTaqreebPosItemSchema.parse(input);
+    const [row] = await this.db
+      .insert(taqreebPosItems)
+      .values({
+        organizationId,
+        branchId: data.branchId ?? null,
+        name: data.name,
+        category: data.category ?? "extras",
+        pricePkr: String(data.pricePkr ?? 0),
+        kitchenFlag: data.kitchenFlag ?? false,
+        active: data.active ?? true,
+        sortOrder: data.sortOrder ?? 0,
+      })
+      .returning();
+    if (!row) throw new BadRequestException("Failed to create POS item");
+    return this.mapPosItem(row);
+  }
+
+  async updatePosItem(organizationId: string, id: string, input: UpdateTaqreebPosItem) {
+    const data = updateTaqreebPosItemSchema.parse(input);
+    const patch: Record<string, unknown> = { updatedAt: new Date() };
+    if (data.name !== undefined) patch.name = data.name;
+    if (data.category !== undefined) patch.category = data.category;
+    if (data.pricePkr !== undefined) patch.pricePkr = String(data.pricePkr);
+    if (data.kitchenFlag !== undefined) patch.kitchenFlag = data.kitchenFlag;
+    if (data.active !== undefined) patch.active = data.active;
+    if (data.sortOrder !== undefined) patch.sortOrder = data.sortOrder;
+    if (data.branchId !== undefined) patch.branchId = data.branchId;
+    const [row] = await this.db
+      .update(taqreebPosItems)
+      .set(patch)
+      .where(and(eq(taqreebPosItems.id, id), eq(taqreebPosItems.organizationId, organizationId)))
+      .returning();
+    if (!row) throw new NotFoundException("POS item not found");
+    return this.mapPosItem(row);
+  }
+
+  async listPosSales(
+    organizationId: string,
+    opts: { hallId?: string; bookingId?: string; branchId?: string },
+  ) {
+    const conds: SQL[] = [eq(taqreebPosSales.organizationId, organizationId)];
+    if (opts.hallId) conds.push(eq(taqreebPosSales.hallId, opts.hallId));
+    if (opts.bookingId) conds.push(eq(taqreebPosSales.bookingId, opts.bookingId));
+    if (opts.branchId) conds.push(eq(taqreebPosSales.branchId, opts.branchId));
+    const rows = await this.db
+      .select()
+      .from(taqreebPosSales)
+      .where(and(...conds))
+      .orderBy(desc(taqreebPosSales.createdAt))
+      .limit(100);
+    const out = [];
+    for (const row of rows) {
+      out.push(await this.getPosSale(organizationId, row.id));
+    }
+    return out;
+  }
+
+  async getPosSale(organizationId: string, id: string) {
+    const [row] = await this.db
+      .select()
+      .from(taqreebPosSales)
+      .where(and(eq(taqreebPosSales.id, id), eq(taqreebPosSales.organizationId, organizationId)))
+      .limit(1);
+    if (!row) throw new NotFoundException("POS sale not found");
+    const lines = await this.db
+      .select()
+      .from(taqreebPosSaleLines)
+      .where(eq(taqreebPosSaleLines.saleId, id));
+    const hall = await this.requireHall(organizationId, row.hallId);
+    return {
+      ...this.mapPosSale(row),
+      hallName: hall.name,
+      lines: lines.map((l) => this.mapPosSaleLine(l)),
+    };
+  }
+
+  async createPosSale(organizationId: string, input: CreateTaqreebPosSale) {
+    const data = createTaqreebPosSaleSchema.parse(input);
+    await this.requireHall(organizationId, data.hallId);
+    let customerName = data.customerName ?? null;
+    if (data.bookingId) {
+      const booking = await this.getBooking(organizationId, data.bookingId);
+      if (booking.hallId !== data.hallId) {
+        throw new BadRequestException("Booking does not belong to selected hall");
+      }
+      if (!customerName) customerName = booking.title;
+    }
+    const total = data.lines.reduce((sum, line) => sum + line.qty * line.unitPricePkr, 0);
+    const [sale] = await this.db
+      .insert(taqreebPosSales)
+      .values({
+        organizationId,
+        branchId: data.branchId ?? null,
+        hallId: data.hallId,
+        bookingId: data.bookingId ?? null,
+        customerName,
+        totalPkr: String(total),
+        status: "paid",
+        note: data.note ?? null,
+      })
+      .returning();
+    if (!sale) throw new BadRequestException("Failed to create POS sale");
+
+    for (const line of data.lines) {
+      await this.db.insert(taqreebPosSaleLines).values({
+        organizationId,
+        saleId: sale.id,
+        itemId: line.itemId ?? null,
+        label: line.label,
+        qty: line.qty,
+        unitPricePkr: String(line.unitPricePkr),
+        kitchenFlag: line.kitchenFlag ?? false,
+      });
+    }
+
+    let paymentId: string | null = null;
+    if (data.recordPayment !== false && data.bookingId && total > 0) {
+      const payment = await this.createPayment(organizationId, {
+        bookingId: data.bookingId,
+        amountPkr: total,
+        method: "cash",
+        status: "paid",
+        note: `POS sale ${sale.id.slice(0, 8)}`,
+      });
+      paymentId = payment.id;
+    }
+
+    let kitchenTicket: {
+      id: string;
+      hallId: string;
+      title: string;
+      status: string;
+      hallName?: string | null;
+    } | null = null;
+    const kitchenLines = data.lines.filter((l) => l.kitchenFlag);
+    if (data.sendToKitchen !== false && kitchenLines.length > 0) {
+      kitchenTicket = await this.createKitchenTicket(organizationId, {
+        hallId: data.hallId,
+        bookingId: data.bookingId ?? null,
+        saleId: sale.id,
+        title: customerName ? `POS · ${customerName}` : `POS · Hall extras`,
+        notes: data.note ?? null,
+        branchId: data.branchId ?? null,
+        items: kitchenLines.map((l) => ({ label: l.label, qty: l.qty })),
+      });
+    }
+
+    const full = await this.getPosSale(organizationId, sale.id);
+    return { ...full, paymentId, kitchenTicket };
+  }
+
+  // ── Kitchen tickets ──────────────────────────────────────
+
+  async listKitchenTickets(
+    organizationId: string,
+    opts: { hallId?: string; status?: string; from?: string; to?: string; branchId?: string },
+  ) {
+    const conds: SQL[] = [eq(taqreebKitchenTickets.organizationId, organizationId)];
+    if (opts.hallId) conds.push(eq(taqreebKitchenTickets.hallId, opts.hallId));
+    if (opts.status) conds.push(eq(taqreebKitchenTickets.status, opts.status));
+    if (opts.branchId) conds.push(eq(taqreebKitchenTickets.branchId, opts.branchId));
+    if (opts.from) {
+      const d = new Date(opts.from);
+      if (!Number.isNaN(d.getTime())) conds.push(gte(taqreebKitchenTickets.createdAt, d));
+    }
+    if (opts.to) {
+      const d = new Date(opts.to);
+      if (!Number.isNaN(d.getTime())) conds.push(lte(taqreebKitchenTickets.createdAt, d));
+    }
+    const rows = await this.db
+      .select()
+      .from(taqreebKitchenTickets)
+      .where(and(...conds))
+      .orderBy(desc(taqreebKitchenTickets.createdAt))
+      .limit(200);
+    const halls = await this.listHalls(organizationId);
+    const hallMap = new Map(halls.map((h) => [h.id, h.name]));
+    return rows.map((r) => ({
+      ...this.mapKitchenTicket(r),
+      hallName: hallMap.get(r.hallId) ?? null,
+    }));
+  }
+
+  async createKitchenTicket(organizationId: string, input: CreateTaqreebKitchenTicket) {
+    const data = createTaqreebKitchenTicketSchema.parse(input);
+    await this.requireHall(organizationId, data.hallId);
+    if (data.bookingId) await this.getBooking(organizationId, data.bookingId);
+    const [row] = await this.db
+      .insert(taqreebKitchenTickets)
+      .values({
+        organizationId,
+        branchId: data.branchId ?? null,
+        hallId: data.hallId,
+        bookingId: data.bookingId ?? null,
+        saleId: data.saleId ?? null,
+        title: data.title,
+        notes: data.notes ?? null,
+        status: "queued",
+        itemsJson: JSON.stringify(data.items),
+      })
+      .returning();
+    if (!row) throw new BadRequestException("Failed to create kitchen ticket");
+    const hall = await this.requireHall(organizationId, row.hallId);
+    return { ...this.mapKitchenTicket(row), hallName: hall.name };
+  }
+
+  async updateKitchenTicket(organizationId: string, id: string, input: UpdateTaqreebKitchenTicket) {
+    const data = updateTaqreebKitchenTicketSchema.parse(input);
+    const patch: Record<string, unknown> = { updatedAt: new Date() };
+    if (data.status !== undefined) patch.status = data.status;
+    if (data.notes !== undefined) patch.notes = data.notes;
+    const [row] = await this.db
+      .update(taqreebKitchenTickets)
+      .set(patch)
+      .where(
+        and(eq(taqreebKitchenTickets.id, id), eq(taqreebKitchenTickets.organizationId, organizationId)),
+      )
+      .returning();
+    if (!row) throw new NotFoundException("Kitchen ticket not found");
+    const hall = await this.requireHall(organizationId, row.hallId);
+    return { ...this.mapKitchenTicket(row), hallName: hall.name };
+  }
+
+  private mapPosItem(row: typeof taqreebPosItems.$inferSelect) {
+    return {
+      id: row.id,
+      organizationId: row.organizationId,
+      branchId: row.branchId,
+      name: row.name,
+      category: row.category,
+      pricePkr: num(row.pricePkr),
+      kitchenFlag: row.kitchenFlag,
+      active: row.active,
+      sortOrder: row.sortOrder,
+      createdAt: iso(row.createdAt),
+      updatedAt: iso(row.updatedAt),
+    };
+  }
+
+  private mapPosSale(row: typeof taqreebPosSales.$inferSelect) {
+    return {
+      id: row.id,
+      organizationId: row.organizationId,
+      branchId: row.branchId,
+      hallId: row.hallId,
+      bookingId: row.bookingId,
+      customerName: row.customerName,
+      totalPkr: num(row.totalPkr),
+      status: row.status,
+      note: row.note,
+      createdAt: iso(row.createdAt),
+    };
+  }
+
+  private mapPosSaleLine(row: typeof taqreebPosSaleLines.$inferSelect) {
+    return {
+      id: row.id,
+      saleId: row.saleId,
+      itemId: row.itemId,
+      label: row.label,
+      qty: row.qty,
+      unitPricePkr: num(row.unitPricePkr),
+      kitchenFlag: row.kitchenFlag,
+      lineTotalPkr: num(row.unitPricePkr) * row.qty,
+    };
+  }
+
+  private mapKitchenTicket(row: typeof taqreebKitchenTickets.$inferSelect) {
+    let items: Array<{ label: string; qty: number }> = [];
+    try {
+      const parsed = JSON.parse(row.itemsJson || "[]") as unknown;
+      if (Array.isArray(parsed)) {
+        items = parsed.map((x) => {
+          const o = x as { label?: string; qty?: number };
+          return { label: String(o.label ?? ""), qty: Number(o.qty) || 1 };
+        });
+      }
+    } catch {
+      items = [];
+    }
+    return {
+      id: row.id,
+      organizationId: row.organizationId,
+      branchId: row.branchId,
+      hallId: row.hallId,
+      bookingId: row.bookingId,
+      saleId: row.saleId,
+      title: row.title,
+      notes: row.notes,
+      status: row.status,
+      items,
+      createdAt: iso(row.createdAt),
+      updatedAt: iso(row.updatedAt),
     };
   }
 }
