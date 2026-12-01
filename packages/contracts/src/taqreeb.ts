@@ -63,6 +63,13 @@ export const createTaqreebPaymentSchema = z.object({
 });
 export type CreateTaqreebPayment = z.infer<typeof createTaqreebPaymentSchema>;
 
+export const updateTaqreebPaymentSchema = z.object({
+  amountPkr: z.number().positive().optional(),
+  status: taqreebPaymentStatusSchema.optional(),
+  note: z.string().max(1000).optional().nullable(),
+});
+export type UpdateTaqreebPayment = z.infer<typeof updateTaqreebPaymentSchema>;
+
 export const createTaqreebExpenseSchema = z.object({
   bookingId: z.string().uuid().optional().nullable(),
   category: z.string().min(1).max(120),
@@ -73,6 +80,13 @@ export const createTaqreebExpenseSchema = z.object({
   branchId: z.string().uuid().optional().nullable(),
 });
 export type CreateTaqreebExpense = z.infer<typeof createTaqreebExpenseSchema>;
+
+export const updateTaqreebExpenseSchema = z.object({
+  category: z.string().min(1).max(120).optional(),
+  amountPkr: z.number().positive().optional(),
+  note: z.string().max(2000).optional().nullable(),
+});
+export type UpdateTaqreebExpense = z.infer<typeof updateTaqreebExpenseSchema>;
 
 export const createTaqreebInvoiceSchema = z.object({
   bookingId: z.string().uuid(),

@@ -23,7 +23,9 @@ import {
   updateTaqreebBookingSchema,
   updateTaqreebCustomerSchema,
   updateTaqreebEmployeeSchema,
+  updateTaqreebExpenseSchema,
   updateTaqreebHallSchema,
+  updateTaqreebPaymentSchema,
   type CreateTaqreebAttendance,
   type CreateTaqreebBooking,
   type CreateTaqreebCommunication,
@@ -528,6 +530,21 @@ export class TaqreebService {
     return this.mapPayment(row);
   }
 
+  async updatePayment(organizationId: string, id: string, input: unknown) {
+    const data = updateTaqreebPaymentSchema.parse(input);
+    const patch: Record<string, unknown> = {};
+    if (data.amountPkr !== undefined) patch.amountPkr = String(data.amountPkr);
+    if (data.status !== undefined) patch.status = data.status;
+    if (data.note !== undefined) patch.note = data.note;
+    const [row] = await this.db
+      .update(taqreebPayments)
+      .set(patch)
+      .where(and(eq(taqreebPayments.id, id), eq(taqreebPayments.organizationId, organizationId)))
+      .returning();
+    if (!row) throw new NotFoundException("Payment not found");
+    return this.mapPayment(row);
+  }
+
   async listExpenses(
     organizationId: string,
     opts: { bookingId?: string; branchId?: string },
@@ -560,6 +577,21 @@ export class TaqreebService {
       })
       .returning();
     if (!row) throw new BadRequestException("Failed to create expense");
+    return this.mapExpense(row);
+  }
+
+  async updateExpense(organizationId: string, id: string, input: unknown) {
+    const data = updateTaqreebExpenseSchema.parse(input);
+    const patch: Record<string, unknown> = {};
+    if (data.category !== undefined) patch.category = data.category;
+    if (data.amountPkr !== undefined) patch.amountPkr = String(data.amountPkr);
+    if (data.note !== undefined) patch.note = data.note;
+    const [row] = await this.db
+      .update(taqreebExpenses)
+      .set(patch)
+      .where(and(eq(taqreebExpenses.id, id), eq(taqreebExpenses.organizationId, organizationId)))
+      .returning();
+    if (!row) throw new NotFoundException("Expense not found");
     return this.mapExpense(row);
   }
 

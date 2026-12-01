@@ -30,7 +30,9 @@ import {
   updateTaqreebBookingSchema,
   updateTaqreebCustomerSchema,
   updateTaqreebEmployeeSchema,
+  updateTaqreebExpenseSchema,
   updateTaqreebHallSchema,
+  updateTaqreebPaymentSchema,
 } from "@platform/contracts";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
@@ -232,6 +234,20 @@ export class TaqreebController {
     return this.taqreeb.createPayment(this.orgId(user), createTaqreebPaymentSchema.parse(body));
   }
 
+  @Patch("payments/:id")
+  @RequirePermissions("taqreeb.manage", "*")
+  updatePayment(
+    @CurrentUser() user: AccessJwtPayload,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return this.taqreeb.updatePayment(
+      this.orgId(user),
+      this.requireUuidParam(id, "payment id"),
+      updateTaqreebPaymentSchema.parse(body),
+    );
+  }
+
   @Get("expenses")
   @RequirePermissions("taqreeb.read", "taqreeb.manage", "*")
   listExpenses(
@@ -249,6 +265,20 @@ export class TaqreebController {
   @RequirePermissions("taqreeb.manage", "*")
   createExpense(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
     return this.taqreeb.createExpense(this.orgId(user), createTaqreebExpenseSchema.parse(body));
+  }
+
+  @Patch("expenses/:id")
+  @RequirePermissions("taqreeb.manage", "*")
+  updateExpense(
+    @CurrentUser() user: AccessJwtPayload,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return this.taqreeb.updateExpense(
+      this.orgId(user),
+      this.requireUuidParam(id, "expense id"),
+      updateTaqreebExpenseSchema.parse(body),
+    );
   }
 
   @Get("invoices")
