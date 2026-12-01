@@ -1532,7 +1532,11 @@ export class TaqreebService {
   async listPosItems(organizationId: string, branchId?: string) {
     await this.ensureDefaultPosItems(organizationId, branchId);
     const conds: SQL[] = [eq(taqreebPosItems.organizationId, organizationId)];
-    if (branchId) conds.push(eq(taqreebPosItems.branchId, branchId));
+    if (branchId) {
+      conds.push(
+        sql`(${taqreebPosItems.branchId} is null or ${taqreebPosItems.branchId} = ${branchId})`,
+      );
+    }
     const rows = await this.db
       .select()
       .from(taqreebPosItems)
