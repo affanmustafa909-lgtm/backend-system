@@ -21,26 +21,42 @@ function desktopCorsPatterns(): RegExp[] {
   ];
 }
 
+function hostedWebCorsPatterns(): RegExp[] {
+  return [
+    /^https:\/\/taqreeb-web(?:-[a-z0-9-]+)?\.vercel\.app$/i,
+    /^https:\/\/mobizone-web(?:-[a-z0-9-]+)?\.vercel\.app$/i,
+  ];
+}
+
 function normalizeCorsOrigin(entry: string): string {
   // Browsers send Origin without a trailing slash; env values often include one.
   return entry.trim().replace(/\/+$/, "");
 }
 
+function parseCorsEntry(entry: string): string | RegExp {
+  const normalized = normalizeCorsOrigin(entry);
+  if (!normalized.includes("*")) return normalized;
+  const escaped = normalized.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`, "i");
+}
+
 function parseCorsOrigins(): true | (string | RegExp)[] {
   const raw = process.env.CORS_ORIGINS?.trim();
+  const builtIn = [...desktopCorsPatterns(), ...hostedWebCorsPatterns()];
   if (!raw) {
     const isProd = process.env.NODE_ENV === "production";
     if (!isProd) return true;
-    return desktopCorsPatterns();
+    return builtIn;
   }
   if (raw === "*") return true;
   const explicit = raw
     .split(",")
-    .map(normalizeCorsOrigin)
-    .filter(Boolean);
-  // Installed Tauri apps use https://tauri.localhost — always allow desktop origins
-  // even when CORS_ORIGINS is set on Railway (avoids blocking release .exe builds).
-  return [...explicit, ...desktopCorsPatterns()];
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map(parseCorsEntry);
+  // Always allow installed desktop (Tauri/localhost) and first-party Vercel web origins
+  // even when CORS_ORIGINS is set on Railway (avoids blocking release .exe or web builds).
+  return [...explicit, ...builtIn];
 }
 
 /** Apply CORS early so preflight works before Nest is ready (and when Nest fails). */
