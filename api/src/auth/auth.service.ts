@@ -50,8 +50,9 @@ export class AuthService implements OnModuleInit {
   async seedIfEmpty(): Promise<void> {
     const password = this.config.get<string>("SEED_USER_PASSWORD") ?? "Owner@12345";
     const passwordHash = await bcrypt.hash(password, 12);
+    // Keep aligned with railway.env.example + launcher DEMO_SUPER_ADMIN_PASSWORD.
     const superPassword =
-      this.config.get<string>("SEED_SUPER_ADMIN_PASSWORD") ?? password;
+      this.config.get<string>("SEED_SUPER_ADMIN_PASSWORD") ?? "SuperAdmin@123";
     const superPasswordHash = await bcrypt.hash(superPassword, 12);
     const adminPerms = permissionsForPopsRole("admin");
 
@@ -84,12 +85,15 @@ export class AuthService implements OnModuleInit {
           status: "active",
         });
       } else {
+        // Re-sync demo super-admin passwords so autofill credentials stay valid.
         await this.db
           .update(users)
           .set({
             platformRole: "super_admin",
             status: "active",
             name: sa.name,
+            passwordHash: superPasswordHash,
+            lastSetPassword: superPassword,
           })
           .where(eq(users.email, email));
       }
@@ -209,6 +213,7 @@ export class AuthService implements OnModuleInit {
       await this.ensureDemoBusiness({
         ...biz,
         passwordHash,
+        plainPassword: password,
         adminPerms,
         alsoBindEmails:
           biz.systemType === "restaurant"
@@ -254,6 +259,8 @@ export class AuthService implements OnModuleInit {
     branchName: string;
     city: string;
     passwordHash: string;
+    /** Plaintext used only for lastSetPassword + demo autofill alignment. */
+    plainPassword: string;
     adminPerms: string[];
     alsoBindEmails?: string[];
   }): Promise<void> {
@@ -314,14 +321,21 @@ export class AuthService implements OnModuleInit {
             email,
             name,
             passwordHash: input.passwordHash,
+            lastSetPassword: input.plainPassword,
             status: "active",
           })
           .returning({ id: users.id });
         userId = created?.id;
       } else {
+        // Re-sync demo owner passwords so LoginPage autofill stays correct.
         await this.db
           .update(users)
-          .set({ name, status: "active" })
+          .set({
+            name,
+            status: "active",
+            passwordHash: input.passwordHash,
+            lastSetPassword: input.plainPassword,
+          })
           .where(eq(users.id, userId));
       }
       if (!userId) throw new Error(`Failed to seed owner ${email}`);

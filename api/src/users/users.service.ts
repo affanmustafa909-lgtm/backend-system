@@ -39,59 +39,62 @@ import {
   tombstoneLoginEmail,
 } from "../lib/login-email";
 
+/** Keep in sync with launcher DEMO_STAFF_PASSWORD / SEED_STAFF_PASSWORD. */
+const DEMO_STAFF_PASSWORD = "Staff@12345";
+
 const STAFF_SEEDS = [
   {
     email: "cashier1@platform.local",
-    password: "changeme-please-01",
+    password: DEMO_STAFF_PASSWORD,
     role: "cashier",
     branchScope: "ISB-GT",
     pinRequired: true,
   },
   {
     email: "manager1@platform.local",
-    password: "changeme-please-01",
+    password: DEMO_STAFF_PASSWORD,
     role: "manager",
     branchScope: "ISB-GT",
     pinRequired: true,
   },
   {
     email: "accountant1@platform.local",
-    password: "changeme-please-01",
+    password: DEMO_STAFF_PASSWORD,
     role: "accountant",
     branchScope: "ISB-GT",
     pinRequired: false,
   },
   {
     email: "kitchen1@platform.local",
-    password: "changeme-please-01",
+    password: DEMO_STAFF_PASSWORD,
     role: "kitchen",
     branchScope: "ISB-GT",
     pinRequired: true,
   },
   {
     email: "waiter1@platform.local",
-    password: "changeme-please-01",
+    password: DEMO_STAFF_PASSWORD,
     role: "waiter",
     branchScope: "ISB-GT",
     pinRequired: false,
   },
   {
     email: "waiter2@platform.local",
-    password: "changeme-please-01",
+    password: DEMO_STAFF_PASSWORD,
     role: "waiter",
     branchScope: "ISB-GT",
     pinRequired: false,
   },
   {
     email: "rider1@platform.local",
-    password: "changeme-please-01",
+    password: DEMO_STAFF_PASSWORD,
     role: "rider",
     branchScope: "ISB-GT",
     pinRequired: false,
   },
   {
     email: "hr1@platform.local",
-    password: "changeme-please-01",
+    password: DEMO_STAFF_PASSWORD,
     role: "hr",
     branchScope: "ISB-GT",
     pinRequired: false,
@@ -190,12 +193,21 @@ export class UsersService implements OnApplicationBootstrap {
     for (const seed of STAFF_SEEDS) {
       const existing = await this.db.select({ id: users.id }).from(users).where(eq(users.email, seed.email)).limit(1);
       let userId = existing[0]?.id;
+      const passwordHash = await bcrypt.hash(seed.password, 12);
 
       if (!userId) {
-        const passwordHash = await bcrypt.hash(seed.password, 12);
-        const [user] = await this.db.insert(users).values({ email: seed.email, passwordHash }).returning();
+        const [user] = await this.db
+          .insert(users)
+          .values({ email: seed.email, passwordHash, lastSetPassword: seed.password, status: "active" })
+          .returning();
         if (!user) continue;
         userId = user.id;
+      } else {
+        // Keep demo staff passwords aligned with autofill (Staff@12345).
+        await this.db
+          .update(users)
+          .set({ passwordHash, lastSetPassword: seed.password, status: "active" })
+          .where(eq(users.id, userId));
       }
 
       const membership = await this.db
