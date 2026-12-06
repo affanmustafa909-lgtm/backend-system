@@ -45,6 +45,8 @@ const STATEMENTS = [
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS enabled_modules jsonb`,
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS fbr_enabled boolean NOT NULL DEFAULT false`,
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_enabled boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS public_menu_slug text`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS organizations_public_menu_slug_uidx ON organizations (public_menu_slug) WHERE public_menu_slug IS NOT NULL`,
   `ALTER TABLE pops_menu_items ADD COLUMN IF NOT EXISTS simple_price boolean NOT NULL DEFAULT false`,
   // EducationFlow — live DB was missing capacity (GET /v1/education/batches → 500).
   `ALTER TABLE education_batches ADD COLUMN IF NOT EXISTS capacity integer`,

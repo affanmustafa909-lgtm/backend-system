@@ -38,6 +38,11 @@ export const organizations = pgTable("organizations", {
   praRealEnabled: boolean("pra_real_enabled").notNull().default(false),
   /** Monotonic FPRA invoice sequence (used to build real-looking alphanumeric Invoice #). */
   praFakeInvoiceSeq: integer("pra_fake_invoice_seq").notNull().default(0),
+  /**
+   * Stable public token for customer menu QR (one per restaurant / ice-cream business).
+   * Same QR for all tables; customers view menu only.
+   */
+  publicMenuSlug: text("public_menu_slug"),
   createdBy: uuid("created_by"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

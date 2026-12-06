@@ -219,11 +219,33 @@ export const updateMenuItemSchema = z.object({
   simplePrice: z.boolean().optional(),
 });
 
+/** Public customer menu (view-only) — one unique slug per restaurant business. */
+export const publicRestaurantMenuSchema = z.object({
+  menuToken: z.string().min(1),
+  restaurantName: z.string(),
+  systemType: z.string(),
+  branchCode: z.string(),
+  branchName: z.string(),
+  categories: z.array(menuCategorySchema),
+  items: z.array(menuItemSchema),
+  viewOnly: z.literal(true),
+});
+
+export const restaurantMenuQrSchema = z.object({
+  menuToken: z.string().min(1),
+  restaurantName: z.string(),
+  branchCode: z.string(),
+  branchName: z.string(),
+  path: z.string().min(1),
+});
+
 export type MenuCategory = z.infer<typeof menuCategorySchema>;
 export type MenuItemVariant = z.infer<typeof menuItemVariantSchema>;
 export type CreateMenuItemVariant = z.infer<typeof createMenuItemVariantSchema>;
 export type MenuItem = z.infer<typeof menuItemSchema>;
 export type BranchMenu = z.infer<typeof branchMenuSchema>;
+export type PublicRestaurantMenu = z.infer<typeof publicRestaurantMenuSchema>;
+export type RestaurantMenuQr = z.infer<typeof restaurantMenuQrSchema>;
 export type CreateMenuCategory = z.infer<typeof createMenuCategorySchema>;
 export type UpdateMenuCategory = z.infer<typeof updateMenuCategorySchema>;
 export type CreateMenuItem = z.infer<typeof createMenuItemSchema>;

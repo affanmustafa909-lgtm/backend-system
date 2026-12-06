@@ -38,6 +38,16 @@ export class MenuController {
     return this.menu.getBranchMenuAdmin(user.organizationId, branchCode?.trim() ?? "");
   }
 
+  /** Unique restaurant menu QR (same for all tables; customers view menu only). */
+  @Get("public-qr")
+  @RequirePermissions("pops.read")
+  getPublicMenuQr(
+    @CurrentUser() user: AccessJwtPayload,
+    @Query("branchCode") branchCode?: string,
+  ) {
+    return this.menu.ensureRestaurantMenuQr(user.organizationId, branchCode?.trim());
+  }
+
   @Post("categories")
   @RequirePermissions("pops.menu.manage")
   createCategory(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {

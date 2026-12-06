@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   BadRequestException,
   Inject,
@@ -5,14 +6,17 @@ import {
   NotFoundException,
   OnModuleInit,
 } from "@nestjs/common";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import type {
   CreateMenuCategory,
   CreateMenuItem,
   CreateMenuItemVariant,
+  PublicRestaurantMenu,
+  RestaurantMenuQr,
   UpdateMenuCategory,
   UpdateMenuItem,
 } from "@platform/contracts";
+import { isRestaurantFamilySystemType } from "@platform/contracts";
 import {
   organizations,
   popsBranches,
@@ -24,6 +28,10 @@ import {
 import { DRIZZLE } from "../drizzle/drizzle.tokens";
 
 import type { MenuPortion } from "@platform/contracts";
+
+function newPublicMenuSlug(): string {
+  return randomBytes(9).toString("base64url");
+}
 
 const DEFAULT_MENU: {
   category: string;
@@ -279,6 +287,135 @@ export class MenuService implements OnModuleInit {
       .orderBy(asc(popsMenuItems.sortOrder), asc(popsMenuItems.name));
 
     return this.buildBranchMenu(branch.code, categories, items);
+  }
+
+  /**
+   * Ensures a unique public menu slug for this restaurant business (one QR for all tables).
+   */
+  async ensureRestaurantMenuQr(organizationId: string, preferredBranchCode?: string): Promise<RestaurantMenuQr> {
+    const org = await this.requireRestaurantFamilyOrg(organizationId);
+    const slug = await this.ensurePublicMenuSlug(org);
+    const branch = await this.resolvePublicMenuBranch(organizationId, preferredBranchCode);
+    return {
+      menuToken: slug,
+      restaurantName: org.name,
+      branchCode: branch.code,
+      branchName: branch.name,
+      path: `/m/${slug}`,
+    };
+  }
+
+  /** Unauthenticated customer menu card — view only. */
+  async getPublicRestaurantMenu(menuToken: string): Promise<PublicRestaurantMenu> {
+    const token = menuToken.trim();
+    if (!token) throw new NotFoundException("Menu not found");
+
+    const [bySlug] = await this.db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.publicMenuSlug, token))
+      .limit(1);
+    const org =
+      bySlug ??
+      (
+        await this.db
+          .select()
+          .from(organizations)
+          .where(eq(organizations.id, token))
+          .limit(1)
+      )[0];
+
+    if (!org || org.status === "deleted" || org.status === "suspended") {
+      throw new NotFoundException("Menu not found");
+    }
+    if (!isRestaurantFamilySystemType(org.systemType)) {
+      throw new NotFoundException("Menu not found");
+    }
+
+    const slug = org.publicMenuSlug?.trim() || (await this.ensurePublicMenuSlug(org));
+    const branch = await this.resolvePublicMenuBranch(org.id);
+    const menu = await this.getBranchMenu(org.id, branch.code);
+
+    return {
+      menuToken: slug,
+      restaurantName: org.name,
+      systemType: org.systemType,
+      branchCode: menu.branchCode,
+      branchName: branch.name,
+      categories: menu.categories,
+      items: menu.items,
+      viewOnly: true,
+    };
+  }
+
+  private async requireRestaurantFamilyOrg(organizationId: string) {
+    const [org] = await this.db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1);
+    if (!org) throw new NotFoundException("Business not found");
+    if (!isRestaurantFamilySystemType(org.systemType)) {
+      throw new BadRequestException("Customer menu QR is only for restaurant / ice cream businesses");
+    }
+    return org;
+  }
+
+  private async ensurePublicMenuSlug(org: typeof organizations.$inferSelect): Promise<string> {
+    const existing = org.publicMenuSlug?.trim();
+    if (existing) return existing;
+
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const slug = newPublicMenuSlug();
+      try {
+        const [assigned] = await this.db
+          .update(organizations)
+          .set({ publicMenuSlug: slug, updatedAt: new Date() })
+          .where(and(eq(organizations.id, org.id), isNull(organizations.publicMenuSlug)))
+          .returning({ publicMenuSlug: organizations.publicMenuSlug });
+        if (assigned?.publicMenuSlug) return assigned.publicMenuSlug;
+      } catch {
+        // unique collision — retry with a new slug
+      }
+      const [fresh] = await this.db
+        .select({ publicMenuSlug: organizations.publicMenuSlug })
+        .from(organizations)
+        .where(eq(organizations.id, org.id))
+        .limit(1);
+      if (fresh?.publicMenuSlug?.trim()) return fresh.publicMenuSlug.trim();
+    }
+
+    // Fallback: stable org id fragment (always unique per business)
+    const fallback = org.id.replace(/-/g, "").slice(0, 16);
+    await this.db
+      .update(organizations)
+      .set({ publicMenuSlug: fallback, updatedAt: new Date() })
+      .where(and(eq(organizations.id, org.id), isNull(organizations.publicMenuSlug)));
+    const [finalRow] = await this.db
+      .select({ publicMenuSlug: organizations.publicMenuSlug })
+      .from(organizations)
+      .where(eq(organizations.id, org.id))
+      .limit(1);
+    return finalRow?.publicMenuSlug?.trim() || fallback;
+  }
+
+  private async resolvePublicMenuBranch(organizationId: string, preferredBranchCode?: string) {
+    const preferred = preferredBranchCode?.trim();
+    if (preferred) {
+      try {
+        return await this.resolveBranch(organizationId, preferred);
+      } catch {
+        // fall through to first branch
+      }
+    }
+    const [branch] = await this.db
+      .select()
+      .from(popsBranches)
+      .where(eq(popsBranches.organizationId, organizationId))
+      .orderBy(asc(popsBranches.createdAt), asc(popsBranches.code))
+      .limit(1);
+    if (!branch) throw new NotFoundException("No branch found for this restaurant");
+    return branch;
   }
 
   async getBranchMenuAdmin(organizationId: string, branchCode: string) {
