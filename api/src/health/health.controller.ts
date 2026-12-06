@@ -84,10 +84,40 @@ export class HealthController {
       checks.membershipFullError = err instanceof Error ? err.message : String(err);
     }
 
+    // Org login columns + menu QR slug — must not break auth after deploy.
+    for (const col of [
+      "enabled_modules",
+      "public_menu_slug",
+      "fbr_enabled",
+      "pra_enabled",
+    ] as const) {
+      try {
+        const rows = await this.db.execute(
+          sql.raw(
+            `select 1 from information_schema.columns where table_schema='public' and table_name='organizations' and column_name='${col}' limit 1`,
+          ),
+        );
+        checks[`col_org_${col}`] = (rows.rows?.length ?? 0) > 0;
+      } catch {
+        checks[`col_org_${col}`] = false;
+      }
+    }
+
+    try {
+      await this.db.execute(
+        sql`select id, name, status, system_type, licence_key, licence_expires_at, enabled_modules from organizations limit 1`,
+      );
+      checks.orgLoginSelect = true;
+    } catch (err) {
+      checks.orgLoginSelect = false;
+      checks.orgLoginSelectError = err instanceof Error ? err.message : String(err);
+    }
+
     const ready =
       checks.connected === true &&
       checks.table_users === true &&
-      checks.table_organization_memberships === true;
+      checks.table_organization_memberships === true &&
+      checks.orgLoginSelect === true;
 
     return { status: ready ? "ok" : "degraded", checks };
   }

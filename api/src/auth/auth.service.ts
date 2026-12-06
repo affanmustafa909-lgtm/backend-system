@@ -27,6 +27,7 @@ import {
 import { DRIZZLE } from "../drizzle/drizzle.tokens";
 import { SecurityService } from "../security/security.service";
 import { PLATFORM_SENTINEL_ORG_ID, type AccessJwtPayload } from "./jwt.types";
+import { membershipLoginColumns, orgLoginColumns } from "./org-login-columns";
 
 @Injectable()
 export class AuthService implements OnModuleInit {
@@ -646,20 +647,11 @@ export class AuthService implements OnModuleInit {
       }
     }
 
-    // Explicit org columns only — never `organizations` star. New columns (e.g. public_menu_slug)
-    // can lag behind ensure-schema on Railway boot and would break login with "column does not exist".
+    // Explicit columns only — never table-star selects (schema lag must not break login).
     const membership = await this.db
       .select({
-        membership: organizationMemberships,
-        org: {
-          id: organizations.id,
-          name: organizations.name,
-          status: organizations.status,
-          systemType: organizations.systemType,
-          licenceKey: organizations.licenceKey,
-          licenceExpiresAt: organizations.licenceExpiresAt,
-          enabledModules: organizations.enabledModules,
-        },
+        membership: membershipLoginColumns,
+        org: orgLoginColumns,
       })
       .from(organizationMemberships)
       .innerJoin(organizations, eq(organizations.id, organizationMemberships.organizationId))
@@ -686,15 +678,7 @@ export class AuthService implements OnModuleInit {
           .update(organizations)
           .set({ status: "active", updatedAt: new Date() })
           .where(eq(organizations.id, org.id))
-          .returning({
-            id: organizations.id,
-            name: organizations.name,
-            status: organizations.status,
-            systemType: organizations.systemType,
-            licenceKey: organizations.licenceKey,
-            licenceExpiresAt: organizations.licenceExpiresAt,
-            enabledModules: organizations.enabledModules,
-          });
+          .returning(orgLoginColumns);
         if (restored) org = restored;
       }
     }
@@ -770,13 +754,7 @@ export class AuthService implements OnModuleInit {
     if (!branch) throw new UnauthorizedException("Branch not found");
 
     const orgRows = await this.db
-      .select({
-        id: organizations.id,
-        status: organizations.status,
-        systemType: organizations.systemType,
-        licenceExpiresAt: organizations.licenceExpiresAt,
-        enabledModules: organizations.enabledModules,
-      })
+      .select(orgLoginColumns)
       .from(organizations)
       .where(eq(organizations.id, branch.organizationId))
       .limit(1);
@@ -897,14 +875,8 @@ export class AuthService implements OnModuleInit {
 
     const membership = await this.db
       .select({
-        membership: organizationMemberships,
-        org: {
-          id: organizations.id,
-          status: organizations.status,
-          systemType: organizations.systemType,
-          licenceExpiresAt: organizations.licenceExpiresAt,
-          enabledModules: organizations.enabledModules,
-        },
+        membership: membershipLoginColumns,
+        org: orgLoginColumns,
       })
       .from(organizationMemberships)
       .innerJoin(organizations, eq(organizations.id, organizationMemberships.organizationId))

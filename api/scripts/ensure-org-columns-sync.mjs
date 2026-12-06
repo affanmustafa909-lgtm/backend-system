@@ -1,0 +1,96 @@
+/**
+ * Synchronous org-column ensure — runs BEFORE the API accepts traffic.
+ * Prevents login 500s when Drizzle schema gains columns before background ensure-schema finishes.
+ */
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { resolveWorkspaceRoot } from "./resolve-workspace.mjs";
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const apiRoot = join(scriptDir, "..");
+
+/** Keep in sync with packages/database-pg/src/schema/organizations.ts */
+const ORG_STATEMENTS = [
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS enabled_modules jsonb`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS fbr_allowed boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_fake_allowed boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_real_allowed boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS fbr_enabled boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_enabled boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_fake_enabled boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_real_enabled boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_fake_invoice_seq integer NOT NULL DEFAULT 0`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS public_menu_slug text`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS organizations_public_menu_slug_uidx ON organizations (public_menu_slug) WHERE public_menu_slug IS NOT NULL`,
+];
+
+export function ensureOrgColumnsSync() {
+  if (!process.env.DATABASE_URL?.trim()) {
+    console.warn("[ensure-org-columns] DATABASE_URL missing — skip");
+    return false;
+  }
+
+  const runner = `
+const { Client } = require("pg");
+const statements = ${JSON.stringify(ORG_STATEMENTS)};
+function stripSsl(raw) {
+  try {
+    const url = new URL(raw);
+    url.searchParams.delete("sslmode");
+    url.searchParams.delete("ssl");
+    url.searchParams.delete("uselibpqcompat");
+    return url.toString();
+  } catch { return raw; }
+}
+(async () => {
+  const raw = process.env.DATABASE_URL || "";
+  const local = /localhost|127\\.0\\.0\\.1/.test(raw);
+  const client = new Client({
+    connectionString: stripSsl(raw),
+    connectionTimeoutMillis: 8_000,
+    ssl: local ? false : { rejectUnauthorized: false },
+  });
+  await client.connect();
+  try {
+    await client.query("SET lock_timeout = '5s'");
+    await client.query("SET statement_timeout = '20s'");
+  } catch {}
+  let ok = 0;
+  let skipped = 0;
+  for (const sql of statements) {
+    try {
+      await client.query(sql);
+      ok += 1;
+    } catch (err) {
+      skipped += 1;
+      const msg = err && err.message ? err.message : String(err);
+      if (!/lock_timeout|canceling statement|already exists/i.test(msg)) {
+        console.warn("[ensure-org-columns] skip:", msg);
+      }
+    }
+  }
+  await client.end();
+  console.log("[ensure-org-columns] ok=" + ok + " skipped=" + skipped);
+  process.exit(0);
+})().catch((err) => {
+  console.warn("[ensure-org-columns] failed:", err && err.message ? err.message : err);
+  process.exit(0);
+});
+`;
+
+  const appRoot = resolveWorkspaceRoot(apiRoot);
+  const dbPkgRoot = join(appRoot, "packages", "database-pg");
+  const result = spawnSync(process.execPath, ["-e", runner], {
+    cwd: dbPkgRoot,
+    env: process.env,
+    stdio: "inherit",
+    shell: false,
+    timeout: 25_000,
+  });
+  return result.status === 0;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  ensureOrgColumnsSync();
+}
