@@ -289,12 +289,19 @@ export class MenuService implements OnModuleInit {
     return this.buildBranchMenu(branch.code, categories, items);
   }
 
+  private readonly orgPublicFields = {
+    id: organizations.id,
+    name: organizations.name,
+    status: organizations.status,
+    systemType: organizations.systemType,
+  } as const;
+
   /**
    * Ensures a unique public menu slug for this restaurant business (one QR for all tables).
    */
   async ensureRestaurantMenuQr(organizationId: string, preferredBranchCode?: string): Promise<RestaurantMenuQr> {
     const org = await this.requireRestaurantFamilyOrg(organizationId);
-    const slug = await this.ensurePublicMenuSlug(org);
+    const slug = await this.ensurePublicMenuSlug(org.id);
     const branch = await this.resolvePublicMenuBranch(organizationId, preferredBranchCode);
     return {
       menuToken: slug,
@@ -310,21 +317,7 @@ export class MenuService implements OnModuleInit {
     const token = menuToken.trim();
     if (!token) throw new NotFoundException("Menu not found");
 
-    const [bySlug] = await this.db
-      .select()
-      .from(organizations)
-      .where(eq(organizations.publicMenuSlug, token))
-      .limit(1);
-    const org =
-      bySlug ??
-      (
-        await this.db
-          .select()
-          .from(organizations)
-          .where(eq(organizations.id, token))
-          .limit(1)
-      )[0];
-
+    const org = await this.resolveOrgByMenuToken(token);
     if (!org || org.status === "deleted" || org.status === "suspended") {
       throw new NotFoundException("Menu not found");
     }
@@ -332,7 +325,7 @@ export class MenuService implements OnModuleInit {
       throw new NotFoundException("Menu not found");
     }
 
-    const slug = org.publicMenuSlug?.trim() || (await this.ensurePublicMenuSlug(org));
+    const slug = await this.ensurePublicMenuSlug(org.id);
     const branch = await this.resolvePublicMenuBranch(org.id);
     const menu = await this.getBranchMenu(org.id, branch.code);
 
@@ -350,7 +343,7 @@ export class MenuService implements OnModuleInit {
 
   private async requireRestaurantFamilyOrg(organizationId: string) {
     const [org] = await this.db
-      .select()
+      .select(this.orgPublicFields)
       .from(organizations)
       .where(eq(organizations.id, organizationId))
       .limit(1);
@@ -361,42 +354,71 @@ export class MenuService implements OnModuleInit {
     return org;
   }
 
-  private async ensurePublicMenuSlug(org: typeof organizations.$inferSelect): Promise<string> {
-    const existing = org.publicMenuSlug?.trim();
-    if (existing) return existing;
-
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const slug = newPublicMenuSlug();
-      try {
-        const [assigned] = await this.db
-          .update(organizations)
-          .set({ publicMenuSlug: slug, updatedAt: new Date() })
-          .where(and(eq(organizations.id, org.id), isNull(organizations.publicMenuSlug)))
-          .returning({ publicMenuSlug: organizations.publicMenuSlug });
-        if (assigned?.publicMenuSlug) return assigned.publicMenuSlug;
-      } catch {
-        // unique collision — retry with a new slug
-      }
-      const [fresh] = await this.db
-        .select({ publicMenuSlug: organizations.publicMenuSlug })
+  private async resolveOrgByMenuToken(token: string) {
+    // Prefer org id (always works). Slug lookup only when the column exists.
+    const uuidLike =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(token);
+    if (uuidLike) {
+      const [byId] = await this.db
+        .select(this.orgPublicFields)
         .from(organizations)
-        .where(eq(organizations.id, org.id))
+        .where(eq(organizations.id, token))
         .limit(1);
-      if (fresh?.publicMenuSlug?.trim()) return fresh.publicMenuSlug.trim();
+      if (byId) return byId;
     }
 
-    // Fallback: stable org id fragment (always unique per business)
-    const fallback = org.id.replace(/-/g, "").slice(0, 16);
-    await this.db
-      .update(organizations)
-      .set({ publicMenuSlug: fallback, updatedAt: new Date() })
-      .where(and(eq(organizations.id, org.id), isNull(organizations.publicMenuSlug)));
-    const [finalRow] = await this.db
-      .select({ publicMenuSlug: organizations.publicMenuSlug })
-      .from(organizations)
-      .where(eq(organizations.id, org.id))
-      .limit(1);
-    return finalRow?.publicMenuSlug?.trim() || fallback;
+    try {
+      const [bySlug] = await this.db
+        .select(this.orgPublicFields)
+        .from(organizations)
+        .where(eq(organizations.publicMenuSlug, token))
+        .limit(1);
+      if (bySlug) return bySlug;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/public_menu_slug|does not exist/i.test(msg)) throw err;
+    }
+
+    return null;
+  }
+
+  /** Returns stable unique token; uses public_menu_slug when available, else org id. */
+  private async ensurePublicMenuSlug(organizationId: string): Promise<string> {
+    try {
+      const [existing] = await this.db
+        .select({ publicMenuSlug: organizations.publicMenuSlug })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId))
+        .limit(1);
+      if (existing?.publicMenuSlug?.trim()) return existing.publicMenuSlug.trim();
+
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const slug = newPublicMenuSlug();
+        try {
+          const [assigned] = await this.db
+            .update(organizations)
+            .set({ publicMenuSlug: slug, updatedAt: new Date() })
+            .where(and(eq(organizations.id, organizationId), isNull(organizations.publicMenuSlug)))
+            .returning({ publicMenuSlug: organizations.publicMenuSlug });
+          if (assigned?.publicMenuSlug) return assigned.publicMenuSlug;
+        } catch {
+          // unique collision — retry
+        }
+        const [fresh] = await this.db
+          .select({ publicMenuSlug: organizations.publicMenuSlug })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId))
+          .limit(1);
+        if (fresh?.publicMenuSlug?.trim()) return fresh.publicMenuSlug.trim();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/public_menu_slug|does not exist/i.test(msg)) throw err;
+      // Column not migrated yet — unique org id is a valid public token.
+      return organizationId;
+    }
+
+    return organizationId;
   }
 
   private async resolvePublicMenuBranch(organizationId: string, preferredBranchCode?: string) {

@@ -646,10 +646,20 @@ export class AuthService implements OnModuleInit {
       }
     }
 
+    // Explicit org columns only — never `organizations` star. New columns (e.g. public_menu_slug)
+    // can lag behind ensure-schema on Railway boot and would break login with "column does not exist".
     const membership = await this.db
       .select({
         membership: organizationMemberships,
-        org: organizations,
+        org: {
+          id: organizations.id,
+          name: organizations.name,
+          status: organizations.status,
+          systemType: organizations.systemType,
+          licenceKey: organizations.licenceKey,
+          licenceExpiresAt: organizations.licenceExpiresAt,
+          enabledModules: organizations.enabledModules,
+        },
       })
       .from(organizationMemberships)
       .innerJoin(organizations, eq(organizations.id, organizationMemberships.organizationId))
@@ -676,7 +686,15 @@ export class AuthService implements OnModuleInit {
           .update(organizations)
           .set({ status: "active", updatedAt: new Date() })
           .where(eq(organizations.id, org.id))
-          .returning();
+          .returning({
+            id: organizations.id,
+            name: organizations.name,
+            status: organizations.status,
+            systemType: organizations.systemType,
+            licenceKey: organizations.licenceKey,
+            licenceExpiresAt: organizations.licenceExpiresAt,
+            enabledModules: organizations.enabledModules,
+          });
         if (restored) org = restored;
       }
     }
@@ -752,7 +770,13 @@ export class AuthService implements OnModuleInit {
     if (!branch) throw new UnauthorizedException("Branch not found");
 
     const orgRows = await this.db
-      .select()
+      .select({
+        id: organizations.id,
+        status: organizations.status,
+        systemType: organizations.systemType,
+        licenceExpiresAt: organizations.licenceExpiresAt,
+        enabledModules: organizations.enabledModules,
+      })
       .from(organizations)
       .where(eq(organizations.id, branch.organizationId))
       .limit(1);
@@ -874,7 +898,13 @@ export class AuthService implements OnModuleInit {
     const membership = await this.db
       .select({
         membership: organizationMemberships,
-        org: organizations,
+        org: {
+          id: organizations.id,
+          status: organizations.status,
+          systemType: organizations.systemType,
+          licenceExpiresAt: organizations.licenceExpiresAt,
+          enabledModules: organizations.enabledModules,
+        },
       })
       .from(organizationMemberships)
       .innerJoin(organizations, eq(organizations.id, organizationMemberships.organizationId))
