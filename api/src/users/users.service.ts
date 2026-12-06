@@ -47,56 +47,56 @@ const STAFF_SEEDS = [
     email: "cashier1@platform.local",
     password: DEMO_STAFF_PASSWORD,
     role: "cashier",
-    branchScope: "ISB-GT",
+    branchScope: "all",
     pinRequired: true,
   },
   {
     email: "manager1@platform.local",
     password: DEMO_STAFF_PASSWORD,
     role: "manager",
-    branchScope: "ISB-GT",
+    branchScope: "all",
     pinRequired: true,
   },
   {
     email: "accountant1@platform.local",
     password: DEMO_STAFF_PASSWORD,
     role: "accountant",
-    branchScope: "ISB-GT",
+    branchScope: "all",
     pinRequired: false,
   },
   {
     email: "kitchen1@platform.local",
     password: DEMO_STAFF_PASSWORD,
     role: "kitchen",
-    branchScope: "ISB-GT",
+    branchScope: "all",
     pinRequired: true,
   },
   {
     email: "waiter1@platform.local",
     password: DEMO_STAFF_PASSWORD,
     role: "waiter",
-    branchScope: "ISB-GT",
+    branchScope: "all",
     pinRequired: false,
   },
   {
     email: "waiter2@platform.local",
     password: DEMO_STAFF_PASSWORD,
     role: "waiter",
-    branchScope: "ISB-GT",
+    branchScope: "all",
     pinRequired: false,
   },
   {
     email: "rider1@platform.local",
     password: DEMO_STAFF_PASSWORD,
     role: "rider",
-    branchScope: "ISB-GT",
+    branchScope: "all",
     pinRequired: false,
   },
   {
     email: "hr1@platform.local",
     password: DEMO_STAFF_PASSWORD,
     role: "hr",
-    branchScope: "ISB-GT",
+    branchScope: "all",
     pinRequired: false,
   },
 ] as const;
@@ -186,8 +186,21 @@ export class UsersService implements OnApplicationBootstrap {
   }
 
   async seedStaffIfMissing(): Promise<void> {
-    const org = await this.db.select({ id: organizations.id }).from(organizations).limit(1);
-    const organizationId = org[0]?.id;
+    // Always bind suite demo staff to the restaurant demo org — never the first
+    // random org (that assigned manager1 to ice-cream and blocked restaurant login).
+    const [restaurantOrg] = await this.db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.licenceKey, "LIC-DEMO-RESTAURANT"))
+      .limit(1);
+    const [fallbackRestaurant] = restaurantOrg
+      ? []
+      : await this.db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.systemType, "restaurant"))
+          .limit(1);
+    const organizationId = restaurantOrg?.id ?? fallbackRestaurant?.id;
     if (!organizationId) return;
 
     for (const seed of STAFF_SEEDS) {
@@ -210,6 +223,16 @@ export class UsersService implements OnApplicationBootstrap {
           .where(eq(users.id, userId));
       }
 
+      // Drop stale memberships on other orgs so login JWT is restaurant (not ice-cream).
+      await this.db
+        .delete(organizationMemberships)
+        .where(
+          and(
+            eq(organizationMemberships.userId, userId),
+            ne(organizationMemberships.organizationId, organizationId),
+          ),
+        );
+
       const membership = await this.db
         .select({ userId: organizationMemberships.userId })
         .from(organizationMemberships)
@@ -221,19 +244,40 @@ export class UsersService implements OnApplicationBootstrap {
         )
         .limit(1);
 
-      if (membership.length > 0) continue;
-
       const defaultPin = STAFF_DEFAULT_PINS[seed.email];
       const staffPinHash = defaultPin ? await hashStaffPin(defaultPin) : null;
+      // "all" so staff can open any restaurant / ice-cream branch after family allow.
+      const branchScope = "all";
+
+      if (membership.length > 0) {
+        await this.db
+          .update(organizationMemberships)
+          .set({
+            role: seed.role,
+            permissions: permissionsForPopsRole(seed.role),
+            branchScope,
+            pinRequired: seed.pinRequired,
+            active: true,
+            ...(staffPinHash ? { staffPinHash } : {}),
+          })
+          .where(
+            and(
+              eq(organizationMemberships.organizationId, organizationId),
+              eq(organizationMemberships.userId, userId),
+            ),
+          );
+        continue;
+      }
 
       await this.db.insert(organizationMemberships).values({
         organizationId,
         userId,
         role: seed.role,
         permissions: permissionsForPopsRole(seed.role),
-        branchScope: seed.branchScope,
+        branchScope,
         pinRequired: seed.pinRequired,
         staffPinHash,
+        active: true,
         lastActivityAt: new Date(Date.now() - (seed.role === "cashier" ? 9 * 60_000 : 11 * 60_000)),
       });
     }
