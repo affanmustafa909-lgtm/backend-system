@@ -65,8 +65,9 @@ export const guestCreateOrderResponseSchema = z.object({
   guestOrderToken: z.string(),
   orderRef: z.string(),
   tableNumber: z.string(),
-  orderMode: guestOrderModeSchema,
-  priority: z.enum(["normal", "priority"]),
+  /** Older API builds may omit these — default for client parse. */
+  orderMode: guestOrderModeSchema.optional().default("dine-in"),
+  priority: z.enum(["normal", "priority"]).optional().default("normal"),
   totalPkr: z.number().int().nonnegative(),
   kitchenStatus: z.enum(["new", "cooking", "ready", "done"]),
 });
