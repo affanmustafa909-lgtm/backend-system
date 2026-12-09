@@ -2,6 +2,8 @@
 
 Hosted NestJS API and control plane. Clients (web, desktop, mobile) connect to this service when online; local offline queues sync back via `/v1/sync/push`.
 
+**Product architecture** (universal control, systems, tenants, QR): see the frontend repo doc [`Universal-application-system-/docs/ARCHITECTURE.md`](../Universal-application-system-/docs/ARCHITECTURE.md).
+
 | Service | Package | Path |
 | --- | --- | --- |
 | API | `@platform/api` | [`api/`](./api/) |
