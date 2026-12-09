@@ -368,13 +368,23 @@ export class GuestService {
           onlineGatewayReady: false,
         };
       }
+      const collectNote = `Guest pay plan: ${planText}${note ? ` · ${note}` : ""}`;
+      // Payment collect request (shows as “ready to pay”) + waiter call so floor gets the same ping.
       await this.recordServiceRequest({
         organizationId: ctx.org.id,
         branchId: ctx.table.branchId,
         tableId: ctx.table.id,
         tableNumber: ctx.table.tableNumber,
         kind: "request_bill",
-        note: `Guest pay plan: ${planText}${note ? ` · ${note}` : ""}`,
+        note: collectNote,
+      });
+      await this.recordServiceRequest({
+        organizationId: ctx.org.id,
+        branchId: ctx.table.branchId,
+        tableId: ctx.table.id,
+        tableNumber: ctx.table.tableNumber,
+        kind: "call_waiter",
+        note: `Please collect payment · ${planText}${note ? ` · ${note}` : ""}`,
       });
       return {
         ok: true,
@@ -382,7 +392,8 @@ export class GuestService {
         paid: false,
         totalPkr: bill.totalPkr,
         payments,
-        message: "Staff notified with your payment plan. They will collect at the table.",
+        message:
+          "Waiter called to collect your payment. Staff will come to the table with your plan.",
         onlineGatewayReady: false,
       };
     }
