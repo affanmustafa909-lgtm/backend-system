@@ -5,7 +5,7 @@ import {
   NotFoundException,
   OnModuleInit,
 } from "@nestjs/common";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import type {
   CreateRestaurantTable,
@@ -27,6 +27,19 @@ import { dineInTableLabel, loadBranchTableBookings, normalizeTableLabel } from "
 function newTableQrToken(): string {
   return randomBytes(9).toString("base64url");
 }
+
+/** Avoid SELECT * 500s when Railway schema lags behind Drizzle (public_qr_token). */
+const tableFloorColumns = {
+  id: popsTables.id,
+  organizationId: popsTables.organizationId,
+  branchId: popsTables.branchId,
+  sectionId: popsTables.sectionId,
+  tableNumber: popsTables.tableNumber,
+  seats: popsTables.seats,
+  sortOrder: popsTables.sortOrder,
+  isActive: popsTables.isActive,
+  createdAt: popsTables.createdAt,
+} as const;
 
 const DEFAULT_FLOOR: { section: string; tables: { number: string; seats: number }[] }[] = [
   {
@@ -57,12 +70,59 @@ const DEFAULT_FLOOR: { section: string; tables: { number: string; seats: number 
 
 @Injectable()
 export class TablesService implements OnModuleInit {
+  private publicQrColumnReady: boolean | null = null;
+
   constructor(@Inject(DRIZZLE) private readonly db: PlatformPgDb) {}
 
   onModuleInit(): void {
-    void this.seedDefaultFloor().catch(() => {
-      /* schema may not be ready yet */
-    });
+    void this.ensurePublicQrColumn()
+      .then(() => this.seedDefaultFloor())
+      .catch(() => {
+        /* schema may not be ready yet */
+      });
+  }
+
+  /** Add public_qr_token if missing so Drizzle selects do not 500. */
+  private async ensurePublicQrColumn(): Promise<boolean> {
+    if (this.publicQrColumnReady === true) return true;
+    try {
+      await this.db.execute(sql`ALTER TABLE pops_tables ADD COLUMN IF NOT EXISTS public_qr_token text`);
+      await this.db.execute(
+        sql`CREATE UNIQUE INDEX IF NOT EXISTS pops_tables_public_qr_token_uidx ON pops_tables (public_qr_token) WHERE public_qr_token IS NOT NULL`,
+      );
+      this.publicQrColumnReady = true;
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/already exists/i.test(msg)) {
+        this.publicQrColumnReady = true;
+        return true;
+      }
+      this.publicQrColumnReady = false;
+      return false;
+    }
+  }
+
+  private async listTablesForBranch(branchId: string, activeOnly: boolean) {
+    const qrReady = await this.ensurePublicQrColumn();
+    const where = activeOnly
+      ? and(eq(popsTables.branchId, branchId), eq(popsTables.isActive, true))
+      : eq(popsTables.branchId, branchId);
+
+    if (qrReady) {
+      return this.db
+        .select()
+        .from(popsTables)
+        .where(where)
+        .orderBy(asc(popsTables.sortOrder), asc(popsTables.tableNumber));
+    }
+
+    const rows = await this.db
+      .select(tableFloorColumns)
+      .from(popsTables)
+      .where(where)
+      .orderBy(asc(popsTables.sortOrder), asc(popsTables.tableNumber));
+    return rows.map((row) => ({ ...row, publicQrToken: null as string | null }));
   }
 
   async getBranchFloor(organizationId: string, branchCode: string) {
@@ -81,14 +141,7 @@ export class TablesService implements OnModuleInit {
       )
       .orderBy(asc(popsSeatingSections.sortOrder), asc(popsSeatingSections.name));
 
-    const tables = await this.db
-      .select()
-      .from(popsTables)
-      .where(
-        and(eq(popsTables.branchId, branch.id), eq(popsTables.isActive, true)),
-      )
-      .orderBy(asc(popsTables.sortOrder), asc(popsTables.tableNumber));
-
+    const tables = await this.listTablesForBranch(branch.id, true);
     const bookings = await loadBranchTableBookings(this.db, branch.id);
 
     return {
@@ -101,6 +154,7 @@ export class TablesService implements OnModuleInit {
   async getBranchFloorAdmin(organizationId: string, branchCode: string) {
     const branch = await this.resolveBranch(organizationId, branchCode);
     await this.seedBranchFloorIfEmpty(branch);
+    await this.ensurePublicQrColumn();
     await this.ensureTablePublicQrTokens(organizationId, branch.id);
     const menuToken = await this.readPublicMenuSlug(organizationId);
 
@@ -110,12 +164,7 @@ export class TablesService implements OnModuleInit {
       .where(eq(popsSeatingSections.branchId, branch.id))
       .orderBy(asc(popsSeatingSections.sortOrder), asc(popsSeatingSections.name));
 
-    const tables = await this.db
-      .select()
-      .from(popsTables)
-      .where(eq(popsTables.branchId, branch.id))
-      .orderBy(asc(popsTables.sortOrder), asc(popsTables.tableNumber));
-
+    const tables = await this.listTablesForBranch(branch.id, false);
     const bookings = await loadBranchTableBookings(this.db, branch.id);
 
     return {
@@ -127,6 +176,10 @@ export class TablesService implements OnModuleInit {
 
   /** Staff: ensure tokens + return printable customer path for one table. */
   async getTableCustomerQr(organizationId: string, tableId: string): Promise<TableCustomerQr> {
+    const qrReady = await this.ensurePublicQrColumn();
+    if (!qrReady) {
+      throw new BadRequestException("Table QR column is still setting up — retry in a moment");
+    }
     await this.ensureTablePublicQrTokens(organizationId);
     let table = await this.getTable(organizationId, tableId);
     let token = table.publicQrToken?.trim() || null;
@@ -245,6 +298,7 @@ export class TablesService implements OnModuleInit {
   async createTable(organizationId: string, input: CreateRestaurantTable) {
     const branch = await this.resolveBranch(organizationId, input.branchCode);
     await this.getSection(organizationId, input.sectionId);
+    const qrReady = await this.ensurePublicQrColumn();
 
     const [row] = await this.db
       .insert(popsTables)
@@ -255,7 +309,7 @@ export class TablesService implements OnModuleInit {
         tableNumber: input.tableNumber.trim().toUpperCase(),
         seats: input.seats ?? 4,
         sortOrder: input.sortOrder ?? 0,
-        publicQrToken: newTableQrToken(),
+        ...(qrReady ? { publicQrToken: newTableQrToken() } : {}),
       })
       .returning();
     if (!row) throw new BadRequestException("Failed to create table");
@@ -368,6 +422,7 @@ export class TablesService implements OnModuleInit {
 
       for (let ti = 0; ti < def.tables.length; ti++) {
         const t = def.tables[ti];
+        const qrReady = await this.ensurePublicQrColumn();
         await this.db.insert(popsTables).values({
           organizationId: branch.organizationId,
           branchId: branch.id,
@@ -375,7 +430,7 @@ export class TablesService implements OnModuleInit {
           tableNumber: t.number,
           seats: t.seats,
           sortOrder: ti,
-          publicQrToken: newTableQrToken(),
+          ...(qrReady ? { publicQrToken: newTableQrToken() } : {}),
         });
       }
     }
@@ -453,6 +508,7 @@ export class TablesService implements OnModuleInit {
   }
 
   private async getTable(organizationId: string, tableId: string) {
+    await this.ensurePublicQrColumn();
     const rows = await this.db
       .select()
       .from(popsTables)

@@ -27,6 +27,31 @@ const ORG_STATEMENTS = [
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc text`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled_at timestamptz`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_secret_enc text`,
+  // Per-table customer QR — Drizzle selects this column on every floor/tables read.
+  `ALTER TABLE pops_tables ADD COLUMN IF NOT EXISTS public_qr_token text`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS pops_tables_public_qr_token_uidx ON pops_tables (public_qr_token) WHERE public_qr_token IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS pops_guest_service_requests (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    branch_id uuid NOT NULL REFERENCES pops_branches(id) ON DELETE CASCADE,
+    table_id uuid REFERENCES pops_tables(id) ON DELETE SET NULL,
+    table_number text NOT NULL,
+    kind text NOT NULL DEFAULT 'call_waiter',
+    note text,
+    status text NOT NULL DEFAULT 'open',
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS pops_guest_feedback (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    branch_id uuid NOT NULL REFERENCES pops_branches(id) ON DELETE CASCADE,
+    table_id uuid REFERENCES pops_tables(id) ON DELETE SET NULL,
+    table_number text,
+    order_ref text,
+    rating integer NOT NULL,
+    comment text,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
 ];
 
 export function ensureOrgColumnsSync() {
