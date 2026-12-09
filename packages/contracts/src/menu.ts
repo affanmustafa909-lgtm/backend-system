@@ -230,6 +230,8 @@ export const publicRestaurantMenuSchema = z.object({
   items: z.array(menuItemSchema),
   /** True for house `/m/{token}` QR; false when opened via per-table QR. */
   viewOnly: z.boolean(),
+  /** When false, customer UI hides restaurant name / brand hero. Default true. */
+  showBranding: z.boolean().optional().default(true),
   table: z
     .object({
       id: z.string().uuid(),
@@ -238,6 +240,10 @@ export const publicRestaurantMenuSchema = z.object({
     })
     .nullable()
     .optional(),
+  /** Dine-in occupancy for this table QR — browse never books; order does. */
+  tableStatus: z.enum(["free", "booked"]).optional().default("free"),
+  /** Active unpaid orderRef when tableStatus is booked. */
+  activeOrderRef: z.string().nullable().optional().default(null),
   guestJourney: z
     .object({
       order: z.boolean(),
@@ -266,8 +272,14 @@ export const setPublicMenuEnabledSchema = z.object({
   enabled: z.boolean(),
 });
 
+export const setPublicMenuShowBrandingSchema = z.object({
+  showBranding: z.boolean(),
+});
+
 export const customerMenuLinksSchema = z.object({
   house: restaurantMenuQrSchema,
+  /** Whether customer links show restaurant name branding. Default true. */
+  showBranding: z.boolean().optional().default(true),
   tables: z.array(
     z.object({
       tableId: z.string().uuid(),
@@ -294,6 +306,7 @@ export type PublicRestaurantMenu = z.infer<typeof publicRestaurantMenuSchema>;
 export type RestaurantMenuQr = z.infer<typeof restaurantMenuQrSchema>;
 export type CustomerMenuLinks = z.infer<typeof customerMenuLinksSchema>;
 export type SetPublicMenuEnabled = z.infer<typeof setPublicMenuEnabledSchema>;
+export type SetPublicMenuShowBranding = z.infer<typeof setPublicMenuShowBrandingSchema>;
 export type SetTableCustomerQrEnabled = z.infer<typeof setTableCustomerQrEnabledSchema>;
 export type CreateMenuCategory = z.infer<typeof createMenuCategorySchema>;
 export type UpdateMenuCategory = z.infer<typeof updateMenuCategorySchema>;

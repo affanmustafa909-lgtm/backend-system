@@ -29,6 +29,7 @@ import {
   type PlatformPgDb,
 } from "@platform/database-pg";
 import { DRIZZLE } from "../drizzle/drizzle.tokens";
+import { dineInTableLabel, findTableBooking } from "../tables/table-booking";
 
 import type { MenuPortion } from "@platform/contracts";
 
@@ -335,9 +336,31 @@ export class MenuService implements OnModuleInit {
     return this.ensureRestaurantMenuQr(organizationId);
   }
 
+  async setPublicMenuShowBranding(
+    organizationId: string,
+    showBranding: boolean,
+  ): Promise<{ showBranding: boolean }> {
+    await this.requireRestaurantFamilyOrg(organizationId);
+    await this.ensurePublicMenuShowBrandingColumn();
+    try {
+      await this.db
+        .update(organizations)
+        .set({ publicMenuShowBranding: showBranding, updatedAt: new Date() })
+        .where(eq(organizations.id, organizationId));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/public_menu_show_branding|does not exist/i.test(msg)) {
+        throw new BadRequestException("Branding toggle is still setting up — retry shortly");
+      }
+      throw err;
+    }
+    return { showBranding };
+  }
+
   /** Staff: house QR + all table customer links for one branch. */
   async listCustomerMenuLinks(organizationId: string, branchCode: string) {
     const house = await this.ensureRestaurantMenuQr(organizationId, branchCode);
+    const showBranding = await this.readPublicMenuShowBranding(organizationId);
     const branch = await this.resolvePublicMenuBranch(organizationId, branchCode);
     try {
       await this.db.execute(
@@ -378,6 +401,7 @@ export class MenuService implements OnModuleInit {
 
     return {
       house,
+      showBranding,
       tables: rows.map((row) => {
         const tableToken = row.publicQrToken?.trim() || null;
         return {
@@ -406,6 +430,30 @@ export class MenuService implements OnModuleInit {
     }
   }
 
+  private async ensurePublicMenuShowBrandingColumn(): Promise<void> {
+    try {
+      await this.db.execute(
+        sql`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS public_menu_show_branding boolean NOT NULL DEFAULT true`,
+      );
+    } catch {
+      /* optional on locked DBs */
+    }
+  }
+
+  private async readPublicMenuShowBranding(organizationId: string): Promise<boolean> {
+    await this.ensurePublicMenuShowBrandingColumn();
+    try {
+      const [row] = await this.db
+        .select({ publicMenuShowBranding: organizations.publicMenuShowBranding })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId))
+        .limit(1);
+      return row?.publicMenuShowBranding !== false;
+    } catch {
+      return true;
+    }
+  }
+
   /** Unauthenticated customer menu — table token unlocks guest ordering journey. */
   async getPublicRestaurantMenu(
     menuToken: string,
@@ -428,6 +476,8 @@ export class MenuService implements OnModuleInit {
     let branchName = defaultBranch.name;
     let tableInfo: PublicRestaurantMenu["table"] = null;
     let viewOnly = true;
+    let tableStatus: "free" | "booked" = "free";
+    let activeOrderRef: string | null = null;
 
     if (tableToken?.trim()) {
       const table = await this.resolvePublicTable(org.id, tableToken.trim());
@@ -450,6 +500,15 @@ export class MenuService implements OnModuleInit {
         branchCode = tableBranch.code;
         branchName = tableBranch.name;
       }
+      const booking = await findTableBooking(
+        this.db,
+        table.branchId,
+        dineInTableLabel(table.tableNumber),
+      );
+      if (booking) {
+        tableStatus = "booked";
+        activeOrderRef = booking.orderRef?.trim() || null;
+      }
     } else {
       const houseOn = await this.readPublicMenuEnabled(org.id);
       if (!houseOn) throw new NotFoundException("Customer menu link is inactive");
@@ -457,6 +516,7 @@ export class MenuService implements OnModuleInit {
 
     const menu = await this.getBranchMenu(org.id, branchCode);
     const googleReviewUrl = await this.readGoogleReviewUrl(org.id);
+    const showBranding = await this.readPublicMenuShowBranding(org.id);
 
     return {
       menuToken: slug,
@@ -467,7 +527,10 @@ export class MenuService implements OnModuleInit {
       categories: menu.categories,
       items: menu.items,
       viewOnly,
+      showBranding,
       table: tableInfo,
+      tableStatus,
+      activeOrderRef,
       guestJourney: viewOnly
         ? undefined
         : {

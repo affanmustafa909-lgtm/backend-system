@@ -23,6 +23,7 @@ const ORG_STATEMENTS = [
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_fake_invoice_seq integer NOT NULL DEFAULT 0`,
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS public_menu_slug text`,
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS public_menu_enabled boolean NOT NULL DEFAULT true`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS public_menu_show_branding boolean NOT NULL DEFAULT true`,
   `CREATE UNIQUE INDEX IF NOT EXISTS organizations_public_menu_slug_uidx ON organizations (public_menu_slug) WHERE public_menu_slug IS NOT NULL`,
   `ALTER TABLE pops_tables ADD COLUMN IF NOT EXISTS customer_qr_enabled boolean NOT NULL DEFAULT true`,
   // Super Admin Google Authenticator — must exist before login selects MFA state.

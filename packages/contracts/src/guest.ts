@@ -22,6 +22,11 @@ export const guestCreateOrderSchema = z.object({
   tableToken: z.string().min(1),
   /** Customer chooses dine-in at table or takeaway / pickup. */
   orderMode: guestOrderModeSchema.default("dine-in"),
+  /**
+   * Existing unpaid guest session for this table. Required to add-more when the
+   * table is already booked; omitted/mismatched on a booked table is rejected.
+   */
+  guestOrderToken: z.string().min(1).optional(),
   lines: z.array(guestOrderLineSchema).min(1).max(40),
   notes: z.string().max(500).optional(),
 });

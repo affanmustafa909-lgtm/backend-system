@@ -60,7 +60,7 @@ import {
 import { BillingService } from "../billing/billing.service";
 import { DRIZZLE } from "../drizzle/drizzle.tokens";
 import { KitchenService } from "../kitchen/kitchen.service";
-import { dineInTableLabel } from "../tables/table-booking";
+import { dineInTableLabel, findTableBooking } from "../tables/table-booking";
 
 const STATUS_LABELS: Record<GuestOrderStatus["status"], string> = {
   new: "Order received",
@@ -103,6 +103,7 @@ export class GuestService {
     const notes = guestNote
       ? `[Guest QR] [${modeTag}] ${guestNote}`
       : `[Guest QR] [${modeTag}]`;
+    const sessionToken = input.guestOrderToken?.trim() || null;
 
     const lines = input.lines.map((l) => ({
       label: l.label.trim(),
@@ -111,8 +112,39 @@ export class GuestService {
       ...(l.menuItemId ? { menuItemId: l.menuItemId } : {}),
     }));
 
+    // Dine-in: table stays uniquely booked until pay — only the same guestOrderToken may add-more.
+    if (orderMode === "dine-in") {
+      const booking = await findTableBooking(
+        this.db,
+        ctx.table.branchId,
+        dineInTableLabel(ctx.table.tableNumber),
+      );
+      if (booking) {
+        const bookedRef = booking.orderRef?.trim() || null;
+        if (!sessionToken || !bookedRef || sessionToken !== bookedRef) {
+          throw new BadRequestException(
+            bookedRef
+              ? `Table ${ctx.table.tableNumber} is booked by order ${bookedRef}. Browse the menu, or continue from the phone that placed that order. New orders unlock after payment.`
+              : `Table ${ctx.table.tableNumber} is booked. Browse the menu, or continue from the phone that placed the order. New orders unlock after payment.`,
+          );
+        }
+      }
+    }
+
     const openTicket = await this.findOpenTicketForTable(ctx.table.branchId, stationLabel);
     if (openTicket?.orderRef && openTicket.status !== "done") {
+      const ticketRef = openTicket.orderRef.trim();
+      if (orderMode === "dine-in" && sessionToken && sessionToken !== ticketRef) {
+        throw new BadRequestException(
+          `Table ${ctx.table.tableNumber} is booked by order ${ticketRef}. Continue from that session after payment for a new order.`,
+        );
+      }
+      if (orderMode === "dine-in" && !sessionToken) {
+        throw new BadRequestException(
+          `Table ${ctx.table.tableNumber} is booked by order ${ticketRef}. Browse only — new orders unlock after payment.`,
+        );
+      }
+
       const existingLines = this.parseTicketLines(openTicket.linesJson);
       const merged = mergeLines(existingLines, lines);
       // Second (or later) send from the same customer → kitchen priority.
@@ -168,6 +200,100 @@ export class GuestService {
         totalPkr,
         kitchenStatus: this.asKitchenStatus(ticket.status),
       };
+    }
+
+    // Held bill without open KOT still books the table for dine-in.
+    let continueOrderRef: string | null = null;
+    if (orderMode === "dine-in") {
+      const booking = await findTableBooking(
+        this.db,
+        ctx.table.branchId,
+        dineInTableLabel(ctx.table.tableNumber),
+      );
+      if (booking?.orderRef?.trim()) {
+        const bookedRef = booking.orderRef.trim();
+        if (!sessionToken || sessionToken !== bookedRef) {
+          throw new BadRequestException(
+            `Table ${ctx.table.tableNumber} is booked by order ${bookedRef}. New orders unlock after payment.`,
+          );
+        }
+        continueOrderRef = bookedRef;
+      }
+    }
+
+    // Same guest after kitchen marked done but before pay: reopen that ticket, keep unique ref.
+    if (continueOrderRef) {
+      const [prior] = await this.db
+        .select()
+        .from(popsKitchenTickets)
+        .where(
+          and(
+            eq(popsKitchenTickets.branchId, ctx.table.branchId),
+            eq(popsKitchenTickets.orderRef, continueOrderRef),
+          ),
+        )
+        .orderBy(desc(popsKitchenTickets.createdAt))
+        .limit(1);
+      if (prior) {
+        const existingLines = this.parseTicketLines(prior.linesJson);
+        const merged = mergeLines(existingLines, lines);
+        const ticket = await this.kitchen.updateTicket(ctx.org.id, prior.id, {
+          lines: merged,
+          notes,
+          priority: "priority",
+          status: prior.status === "done" ? "new" : this.asKitchenStatus(prior.status),
+        });
+
+        const [held] = await this.db
+          .select({ id: popsBills.id, linesJson: popsBills.linesJson })
+          .from(popsBills)
+          .where(
+            and(
+              eq(popsBills.branchId, ctx.table.branchId),
+              eq(popsBills.orderRef, continueOrderRef),
+              eq(popsBills.status, "held"),
+            ),
+          )
+          .limit(1);
+
+        let totalPkr = 0;
+        if (held) {
+          const prev = this.parseTicketLines(held.linesJson);
+          const bill = await this.billing.updateBill(ctx.org.id, held.id, {
+            lines: mergeLines(prev, lines).map((l) => ({
+              label: l.label,
+              qty: l.qty,
+              unitPrice: l.unitPrice ?? 0,
+            })),
+            notes,
+          });
+          totalPkr = bill.total;
+        } else {
+          const bill = await this.billing.createBill(ctx.org.id, {
+            branchCode: ctx.branch.code,
+            orderRef: continueOrderRef,
+            tableLabel: stationLabel,
+            lines: merged.map((l) => ({
+              label: l.label,
+              qty: l.qty,
+              unitPrice: l.unitPrice ?? 0,
+            })),
+            notes,
+            status: "held",
+          });
+          totalPkr = bill.total;
+        }
+
+        return {
+          guestOrderToken: continueOrderRef,
+          orderRef: continueOrderRef,
+          tableNumber: ctx.table.tableNumber,
+          orderMode,
+          priority: "priority",
+          totalPkr,
+          kitchenStatus: this.asKitchenStatus(ticket.status),
+        };
+      }
     }
 
     const orderRef = `G-${randomBytes(5).toString("hex").toUpperCase()}`;

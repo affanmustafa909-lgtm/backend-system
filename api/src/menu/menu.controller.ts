@@ -4,6 +4,7 @@ import {
   createMenuCategorySchema,
   createMenuItemSchema,
   setPublicMenuEnabledSchema,
+  setPublicMenuShowBrandingSchema,
   updateMenuCategorySchema,
   updateMenuItemSchema,
 } from "@platform/contracts";
@@ -64,6 +65,13 @@ export class MenuController {
   setPublicMenuEnabled(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
     const parsed = setPublicMenuEnabledSchema.parse(body);
     return this.menu.setPublicMenuEnabled(user.organizationId, parsed.enabled);
+  }
+
+  @Patch("public-qr/show-branding")
+  @RequirePermissions("pops.menu.manage")
+  setPublicMenuShowBranding(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    const parsed = setPublicMenuShowBrandingSchema.parse(body);
+    return this.menu.setPublicMenuShowBranding(user.organizationId, parsed.showBranding);
   }
 
   @Post("categories")

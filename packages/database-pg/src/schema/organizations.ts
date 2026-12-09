@@ -45,6 +45,8 @@ export const organizations = pgTable("organizations", {
   publicMenuSlug: text("public_menu_slug"),
   /** When false, house `/m/{slug}` customer link is inactive. */
   publicMenuEnabled: boolean("public_menu_enabled").notNull().default(true),
+  /** When false, customer menu hides restaurant name / brand hero. */
+  publicMenuShowBranding: boolean("public_menu_show_branding").notNull().default(true),
   createdBy: uuid("created_by"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
