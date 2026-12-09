@@ -15,9 +15,13 @@ export const guestOrderLineSchema = z.object({
   unitPrice: z.number().int().nonnegative(),
 });
 
+export const guestOrderModeSchema = z.enum(["dine-in", "takeaway"]);
+
 export const guestCreateOrderSchema = z.object({
   menuToken: z.string().min(1),
   tableToken: z.string().min(1),
+  /** Customer chooses dine-in at table or takeaway / pickup. */
+  orderMode: guestOrderModeSchema.default("dine-in"),
   lines: z.array(guestOrderLineSchema).min(1).max(40),
   notes: z.string().max(500).optional(),
 });
@@ -26,6 +30,8 @@ export const guestOrderStatusSchema = z.object({
   guestOrderToken: z.string(),
   orderRef: z.string(),
   tableNumber: z.string(),
+  orderMode: guestOrderModeSchema.optional().default("dine-in"),
+  priority: z.enum(["normal", "priority"]).optional().default("normal"),
   status: z.enum(["new", "cooking", "ready", "done"]),
   statusLabel: z.string(),
   totalPkr: z.number().int().nonnegative(),
@@ -43,6 +49,8 @@ export const guestCreateOrderResponseSchema = z.object({
   guestOrderToken: z.string(),
   orderRef: z.string(),
   tableNumber: z.string(),
+  orderMode: guestOrderModeSchema,
+  priority: z.enum(["normal", "priority"]),
   totalPkr: z.number().int().nonnegative(),
   kitchenStatus: z.enum(["new", "cooking", "ready", "done"]),
 });
@@ -101,6 +109,7 @@ export type GuestFeedbackResponse = z.infer<typeof guestFeedbackResponseSchema>;
 export type GuestPay = z.infer<typeof guestPaySchema>;
 export type GuestPayResponse = z.infer<typeof guestPayResponseSchema>;
 export type GuestPaymentMethod = z.infer<typeof paymentMethodSchema>;
+export type GuestOrderMode = z.infer<typeof guestOrderModeSchema>;
 
 export const guestStaffServiceRequestSchema = z.object({
   id: z.string().uuid(),

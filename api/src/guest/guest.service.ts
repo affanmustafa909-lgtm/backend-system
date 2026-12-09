@@ -93,9 +93,16 @@ export class GuestService {
 
   async createOrder(input: GuestCreateOrder): Promise<GuestCreateOrderResponse> {
     const ctx = await this.resolveGuestContext(input.menuToken, input.tableToken);
-    const stationLabel = dineInTableLabel(ctx.table.tableNumber);
+    const orderMode = input.orderMode === "takeaway" ? "takeaway" : "dine-in";
+    const stationLabel =
+      orderMode === "takeaway"
+        ? `Takeaway · Table ${ctx.table.tableNumber}`
+        : dineInTableLabel(ctx.table.tableNumber);
     const guestNote = input.notes?.trim();
-    const notes = guestNote ? `[Guest QR] ${guestNote}` : "[Guest QR]";
+    const modeTag = orderMode === "takeaway" ? "Takeaway" : "Dine-in";
+    const notes = guestNote
+      ? `[Guest QR] [${modeTag}] ${guestNote}`
+      : `[Guest QR] [${modeTag}]`;
 
     const lines = input.lines.map((l) => ({
       label: l.label.trim(),
@@ -108,9 +115,11 @@ export class GuestService {
     if (openTicket?.orderRef && openTicket.status !== "done") {
       const existingLines = this.parseTicketLines(openTicket.linesJson);
       const merged = mergeLines(existingLines, lines);
+      // Second (or later) send from the same customer → kitchen priority.
       const ticket = await this.kitchen.updateTicket(ctx.org.id, openTicket.id, {
         lines: merged,
         notes,
+        priority: "priority",
       });
 
       const [held] = await this.db
@@ -154,6 +163,8 @@ export class GuestService {
         guestOrderToken: openTicket.orderRef,
         orderRef: openTicket.orderRef,
         tableNumber: ctx.table.tableNumber,
+        orderMode,
+        priority: "priority",
         totalPkr,
         kitchenStatus: this.asKitchenStatus(ticket.status),
       };
@@ -187,6 +198,8 @@ export class GuestService {
       guestOrderToken,
       orderRef: guestOrderToken,
       tableNumber: ctx.table.tableNumber,
+      orderMode,
+      priority: "normal",
       totalPkr: bill.total,
       kitchenStatus: this.asKitchenStatus(ticket.status),
     };
@@ -273,7 +286,13 @@ export class GuestService {
       .limit(1);
 
     const status = (ticket.status as GuestOrderStatus["status"]) ?? "new";
-    const tableNumber = ticket.stationLabel.replace(/^table\s+/i, "").trim() || ticket.stationLabel;
+    const station = ticket.stationLabel.trim();
+    const orderMode = /^takeaway/i.test(station) ? ("takeaway" as const) : ("dine-in" as const);
+    const tableNumber =
+      station.match(/table\s+(.+)$/i)?.[1]?.trim() ||
+      station.replace(/^table\s+/i, "").trim() ||
+      station;
+    const priority = ticket.priority === "priority" ? ("priority" as const) : ("normal" as const);
     const billStatus =
       bill?.status === "held" ||
       bill?.status === "completed" ||
@@ -294,12 +313,17 @@ export class GuestService {
     const totalPkr = bill?.totalPkr && bill.totalPkr > 0 ? bill.totalPkr : linesTotal;
     const rawNotes = (bill?.notes ?? ticket.notes ?? "").trim();
     const notes =
-      rawNotes.replace(/^\[Guest QR\]\s*/i, "").trim() || null;
+      rawNotes
+        .replace(/^\[Guest QR\]\s*/i, "")
+        .replace(/^\[(Dine-in|Takeaway)\]\s*/i, "")
+        .trim() || null;
 
     return {
       guestOrderToken: token,
       orderRef: token,
       tableNumber,
+      orderMode,
+      priority,
       status,
       statusLabel: STATUS_LABELS[status] ?? status,
       totalPkr,
@@ -308,7 +332,9 @@ export class GuestService {
         status === "cooking"
           ? "Usually ready in 15–25 minutes"
           : status === "ready"
-            ? "Your order is ready"
+            ? orderMode === "takeaway"
+              ? "Ready for pickup"
+              : "Your order is ready"
             : status === "new"
               ? "Kitchen will start shortly"
               : null,
