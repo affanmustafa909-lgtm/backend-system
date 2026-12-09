@@ -43,6 +43,17 @@ export const guestOrderStatusSchema = z.object({
   billStatus: z.enum(["held", "completed", "void", "open"]).nullable().optional(),
   paid: z.boolean().optional(),
   payments: z.array(billPaymentSchema).optional(),
+  /** Latest open/acked Call staff request for this table (waiter marks Attended). */
+  staffCall: z
+    .object({
+      id: z.string().uuid(),
+      kind: guestServiceKindSchema,
+      status: z.enum(["open", "acked"]),
+      note: z.string().nullable(),
+      createdAt: z.string(),
+    })
+    .nullable()
+    .optional(),
 });
 
 export const guestCreateOrderResponseSchema = z.object({

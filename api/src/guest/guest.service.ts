@@ -65,8 +65,8 @@ import { dineInTableLabel } from "../tables/table-booking";
 const STATUS_LABELS: Record<GuestOrderStatus["status"], string> = {
   new: "Order received",
   cooking: "Preparing in kitchen",
-  ready: "Ready — ask staff to serve",
-  done: "Completed",
+  ready: "Ready — waiting for waiter",
+  done: "Delivered",
 };
 
 function mergeLines(
@@ -318,6 +318,8 @@ export class GuestService {
         .replace(/^\[(Dine-in|Takeaway)\]\s*/i, "")
         .trim() || null;
 
+    const staffCall = await this.latestOpenStaffCall(ticket.branchId, tableNumber);
+
     return {
       guestOrderToken: token,
       orderRef: token,
@@ -333,16 +335,49 @@ export class GuestService {
           ? "Usually ready in 15–25 minutes"
           : status === "ready"
             ? orderMode === "takeaway"
-              ? "Ready for pickup"
-              : "Your order is ready"
+              ? "Ready for pickup — waiter will mark Delivered"
+              : "Ready — waiter will bring it and mark Delivered"
             : status === "new"
               ? "Kitchen will start shortly"
-              : null,
+              : status === "done"
+                ? "Delivered to your table"
+                : null,
       lines,
       notes,
       billStatus,
       paid: billStatus === "completed",
       payments,
+      staffCall,
+    };
+  }
+
+  private async latestOpenStaffCall(branchId: string, tableNumber: string) {
+    await this.ensureServiceRequestColumns();
+    const want = tableNumber.trim().toLowerCase();
+    const rows = await this.db
+      .select()
+      .from(popsGuestServiceRequests)
+      .where(
+        and(
+          eq(popsGuestServiceRequests.branchId, branchId),
+          inArray(popsGuestServiceRequests.status, ["open", "acked"]),
+        ),
+      )
+      .orderBy(desc(popsGuestServiceRequests.createdAt))
+      .limit(40);
+    const hit = rows.find((r) => r.tableNumber.trim().toLowerCase() === want);
+    if (!hit) return null;
+    const kind =
+      hit.kind === "request_bill" || hit.kind === "water" || hit.kind === "help"
+        ? hit.kind
+        : "call_waiter";
+    const status = hit.status === "acked" ? ("acked" as const) : ("open" as const);
+    return {
+      id: hit.id,
+      kind,
+      status,
+      note: hit.note,
+      createdAt: hit.createdAt.toISOString(),
     };
   }
 
