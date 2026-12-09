@@ -33,6 +33,8 @@ export const popsTables = pgTable("pops_tables", {
   isActive: boolean("is_active").notNull().default(true),
   /** Unguessable token for customer QR `/m/{menuToken}/t/{publicQrToken}`. */
   publicQrToken: text("public_qr_token"),
+  /** When false, this table’s customer QR link is inactive (POS table still usable). */
+  customerQrEnabled: boolean("customer_qr_enabled").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -258,6 +258,31 @@ export const restaurantMenuQrSchema = z.object({
   branchCode: z.string(),
   branchName: z.string(),
   path: z.string().min(1),
+  /** House customer menu link active/inactive. */
+  enabled: z.boolean().optional().default(true),
+});
+
+export const setPublicMenuEnabledSchema = z.object({
+  enabled: z.boolean(),
+});
+
+export const customerMenuLinksSchema = z.object({
+  house: restaurantMenuQrSchema,
+  tables: z.array(
+    z.object({
+      tableId: z.string().uuid(),
+      tableNumber: z.string(),
+      sectionName: z.string().nullable().optional(),
+      tableToken: z.string().nullable(),
+      path: z.string().nullable(),
+      enabled: z.boolean(),
+      isActive: z.boolean(),
+    }),
+  ),
+});
+
+export const setTableCustomerQrEnabledSchema = z.object({
+  enabled: z.boolean(),
 });
 
 export type MenuCategory = z.infer<typeof menuCategorySchema>;
@@ -267,6 +292,9 @@ export type MenuItem = z.infer<typeof menuItemSchema>;
 export type BranchMenu = z.infer<typeof branchMenuSchema>;
 export type PublicRestaurantMenu = z.infer<typeof publicRestaurantMenuSchema>;
 export type RestaurantMenuQr = z.infer<typeof restaurantMenuQrSchema>;
+export type CustomerMenuLinks = z.infer<typeof customerMenuLinksSchema>;
+export type SetPublicMenuEnabled = z.infer<typeof setPublicMenuEnabledSchema>;
+export type SetTableCustomerQrEnabled = z.infer<typeof setTableCustomerQrEnabledSchema>;
 export type CreateMenuCategory = z.infer<typeof createMenuCategorySchema>;
 export type UpdateMenuCategory = z.infer<typeof updateMenuCategorySchema>;
 export type CreateMenuItem = z.infer<typeof createMenuItemSchema>;

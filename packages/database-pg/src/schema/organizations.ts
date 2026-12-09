@@ -43,6 +43,8 @@ export const organizations = pgTable("organizations", {
    * Same QR for all tables; customers view menu only.
    */
   publicMenuSlug: text("public_menu_slug"),
+  /** When false, house `/m/{slug}` customer link is inactive. */
+  publicMenuEnabled: boolean("public_menu_enabled").notNull().default(true),
   createdBy: uuid("created_by"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

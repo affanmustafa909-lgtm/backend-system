@@ -458,8 +458,31 @@ export class TablesService implements OnModuleInit {
     };
   }
 
+  async setCustomerQrEnabled(organizationId: string, tableId: string, enabled: boolean) {
+    await this.ensurePublicQrColumn();
+    try {
+      await this.db.execute(
+        sql`ALTER TABLE pops_tables ADD COLUMN IF NOT EXISTS customer_qr_enabled boolean NOT NULL DEFAULT true`,
+      );
+    } catch {
+      /* optional */
+    }
+    const table = await this.getTable(organizationId, tableId);
+    const [row] = await this.db
+      .update(popsTables)
+      .set({ customerQrEnabled: enabled })
+      .where(eq(popsTables.id, table.id))
+      .returning();
+    if (!row) throw new NotFoundException("Table not found");
+    const menuToken = await this.readPublicMenuSlug(organizationId);
+    return this.mapTable(row, undefined, menuToken);
+  }
+
   private mapTable(
-    row: typeof popsTables.$inferSelect,
+    row: typeof popsTables.$inferSelect | (Omit<typeof popsTables.$inferSelect, "publicQrToken" | "customerQrEnabled"> & {
+      publicQrToken?: string | null;
+      customerQrEnabled?: boolean | null;
+    }),
     bookings?: Map<string, { orderRef: string | null }>,
     menuToken?: string | null,
   ) {
@@ -468,6 +491,10 @@ export class TablesService implements OnModuleInit {
       "publicQrToken" in row && typeof row.publicQrToken === "string" ? row.publicQrToken : null;
     const customerPath =
       menuToken && publicQrToken ? `/m/${menuToken}/t/${publicQrToken}` : null;
+    const customerQrEnabled =
+      !("customerQrEnabled" in row) || row.customerQrEnabled == null
+        ? true
+        : Boolean(row.customerQrEnabled);
     return {
       id: row.id,
       sectionId: row.sectionId,
@@ -479,6 +506,7 @@ export class TablesService implements OnModuleInit {
       bookedOrderRef: booking?.orderRef ?? null,
       publicQrToken,
       customerPath,
+      customerQrEnabled,
     };
   }
 

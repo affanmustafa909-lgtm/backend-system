@@ -23,6 +23,8 @@ export const restaurantTableSchema = z.object({
   publicQrToken: z.string().nullable().optional(),
   /** Absolute path for this table’s customer link (when menu token known). */
   customerPath: z.string().nullable().optional(),
+  /** Customer QR link on/off (independent of floor isActive). */
+  customerQrEnabled: z.boolean().optional().default(true),
 });
 
 export const tableCustomerQrSchema = z.object({

@@ -79,7 +79,9 @@ const STATEMENTS = [
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_real_enabled boolean NOT NULL DEFAULT false`,
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_fake_invoice_seq integer NOT NULL DEFAULT 0`,
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS public_menu_slug text`,
+  `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS public_menu_enabled boolean NOT NULL DEFAULT true`,
   `CREATE UNIQUE INDEX IF NOT EXISTS organizations_public_menu_slug_uidx ON organizations (public_menu_slug) WHERE public_menu_slug IS NOT NULL`,
+  `ALTER TABLE pops_tables ADD COLUMN IF NOT EXISTS customer_qr_enabled boolean NOT NULL DEFAULT true`,
   `ALTER TABLE pops_menu_items ADD COLUMN IF NOT EXISTS simple_price boolean NOT NULL DEFAULT false`,
   // EducationFlow — live DB was missing capacity (GET /v1/education/batches → 500).
   `ALTER TABLE education_batches ADD COLUMN IF NOT EXISTS capacity integer`,

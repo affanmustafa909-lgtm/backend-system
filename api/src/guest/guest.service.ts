@@ -486,6 +486,9 @@ export class GuestService {
       if (!/public_qr_token|does not exist/i.test(msg)) throw err;
     }
     if (!table) throw new NotFoundException("Table QR not found");
+    if ("customerQrEnabled" in table && table.customerQrEnabled === false) {
+      throw new NotFoundException("This table QR link is inactive");
+    }
 
     const [branch] = await this.db
       .select({ id: popsBranches.id, code: popsBranches.code, name: popsBranches.name })

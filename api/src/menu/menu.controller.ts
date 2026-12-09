@@ -3,6 +3,7 @@ import { FileInterceptor } from "@nestjs/platform-express";
 import {
   createMenuCategorySchema,
   createMenuItemSchema,
+  setPublicMenuEnabledSchema,
   updateMenuCategorySchema,
   updateMenuItemSchema,
 } from "@platform/contracts";
@@ -46,6 +47,23 @@ export class MenuController {
     @Query("branchCode") branchCode?: string,
   ) {
     return this.menu.ensureRestaurantMenuQr(user.organizationId, branchCode?.trim());
+  }
+
+  /** House + per-table customer links with active toggles. */
+  @Get("customer-links")
+  @RequirePermissions("pops.menu.manage")
+  listCustomerLinks(
+    @CurrentUser() user: AccessJwtPayload,
+    @Query("branchCode") branchCode: string,
+  ) {
+    return this.menu.listCustomerMenuLinks(user.organizationId, branchCode?.trim() ?? "");
+  }
+
+  @Patch("public-qr/enabled")
+  @RequirePermissions("pops.menu.manage")
+  setPublicMenuEnabled(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    const parsed = setPublicMenuEnabledSchema.parse(body);
+    return this.menu.setPublicMenuEnabled(user.organizationId, parsed.enabled);
   }
 
   @Post("categories")

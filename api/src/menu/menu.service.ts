@@ -6,7 +6,7 @@ import {
   NotFoundException,
   OnModuleInit,
 } from "@nestjs/common";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type {
   CreateMenuCategory,
   CreateMenuItem,
@@ -24,6 +24,7 @@ import {
   popsMenuCategories,
   popsMenuItemVariants,
   popsMenuItems,
+  popsSeatingSections,
   popsTables,
   type PlatformPgDb,
 } from "@platform/database-pg";
@@ -296,6 +297,7 @@ export class MenuService implements OnModuleInit {
     name: organizations.name,
     status: organizations.status,
     systemType: organizations.systemType,
+    publicMenuEnabled: organizations.publicMenuEnabled,
   } as const;
 
   /**
@@ -305,13 +307,103 @@ export class MenuService implements OnModuleInit {
     const org = await this.requireRestaurantFamilyOrg(organizationId);
     const slug = await this.ensurePublicMenuSlug(org.id);
     const branch = await this.resolvePublicMenuBranch(organizationId, preferredBranchCode);
+    const enabled = await this.readPublicMenuEnabled(organizationId);
     return {
       menuToken: slug,
       restaurantName: org.name,
       branchCode: branch.code,
       branchName: branch.name,
       path: `/m/${slug}`,
+      enabled,
     };
+  }
+
+  async setPublicMenuEnabled(organizationId: string, enabled: boolean): Promise<RestaurantMenuQr> {
+    await this.requireRestaurantFamilyOrg(organizationId);
+    try {
+      await this.db
+        .update(organizations)
+        .set({ publicMenuEnabled: enabled, updatedAt: new Date() })
+        .where(eq(organizations.id, organizationId));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/public_menu_enabled|does not exist/i.test(msg)) {
+        throw new BadRequestException("Customer menu toggle is still setting up — retry shortly");
+      }
+      throw err;
+    }
+    return this.ensureRestaurantMenuQr(organizationId);
+  }
+
+  /** Staff: house QR + all table customer links for one branch. */
+  async listCustomerMenuLinks(organizationId: string, branchCode: string) {
+    const house = await this.ensureRestaurantMenuQr(organizationId, branchCode);
+    const branch = await this.resolvePublicMenuBranch(organizationId, branchCode);
+    try {
+      await this.db.execute(
+        sql`ALTER TABLE pops_tables ADD COLUMN IF NOT EXISTS customer_qr_enabled boolean NOT NULL DEFAULT true`,
+      );
+    } catch {
+      /* optional */
+    }
+
+    const rows = await this.db
+      .select({
+        id: popsTables.id,
+        tableNumber: popsTables.tableNumber,
+        isActive: popsTables.isActive,
+        publicQrToken: popsTables.publicQrToken,
+        customerQrEnabled: popsTables.customerQrEnabled,
+        sectionName: popsSeatingSections.name,
+      })
+      .from(popsTables)
+      .leftJoin(popsSeatingSections, eq(popsSeatingSections.id, popsTables.sectionId))
+      .where(eq(popsTables.branchId, branch.id))
+      .orderBy(asc(popsTables.sortOrder), asc(popsTables.tableNumber));
+
+    for (const row of rows) {
+      if (!row.publicQrToken) {
+        try {
+          const token = randomBytes(9).toString("base64url");
+          await this.db
+            .update(popsTables)
+            .set({ publicQrToken: token })
+            .where(eq(popsTables.id, row.id));
+          row.publicQrToken = token;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    return {
+      house,
+      tables: rows.map((row) => {
+        const tableToken = row.publicQrToken?.trim() || null;
+        return {
+          tableId: row.id,
+          tableNumber: row.tableNumber,
+          sectionName: row.sectionName ?? null,
+          tableToken,
+          path: tableToken ? `/m/${house.menuToken}/t/${tableToken}` : null,
+          enabled: row.customerQrEnabled !== false,
+          isActive: row.isActive,
+        };
+      }),
+    };
+  }
+
+  private async readPublicMenuEnabled(organizationId: string): Promise<boolean> {
+    try {
+      const [row] = await this.db
+        .select({ publicMenuEnabled: organizations.publicMenuEnabled })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId))
+        .limit(1);
+      return row?.publicMenuEnabled !== false;
+    } catch {
+      return true;
+    }
   }
 
   /** Unauthenticated customer menu — table token unlocks guest ordering journey. */
@@ -340,6 +432,9 @@ export class MenuService implements OnModuleInit {
     if (tableToken?.trim()) {
       const table = await this.resolvePublicTable(org.id, tableToken.trim());
       if (!table) throw new NotFoundException("Table QR not found");
+      const tableEnabled =
+        !("customerQrEnabled" in table) || table.customerQrEnabled !== false;
+      if (!tableEnabled) throw new NotFoundException("This table QR link is inactive");
       tableInfo = {
         id: table.id,
         number: table.tableNumber,
@@ -355,6 +450,9 @@ export class MenuService implements OnModuleInit {
         branchCode = tableBranch.code;
         branchName = tableBranch.name;
       }
+    } else {
+      const houseOn = await this.readPublicMenuEnabled(org.id);
+      if (!houseOn) throw new NotFoundException("Customer menu link is inactive");
     }
 
     const menu = await this.getBranchMenu(org.id, branchCode);

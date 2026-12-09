@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } f
 import {
   createRestaurantTableSchema,
   createSeatingSectionSchema,
+  setTableCustomerQrEnabledSchema,
   updateRestaurantTableSchema,
   updateSeatingSectionSchema,
 } from "@platform/contracts";
@@ -68,6 +69,17 @@ export class TablesController {
   @RequirePermissions("pops.menu.manage")
   getTableCustomerQr(@CurrentUser() user: AccessJwtPayload, @Param("tableId") tableId: string) {
     return this.tables.getTableCustomerQr(user.organizationId, tableId);
+  }
+
+  @Patch(":tableId/customer-qr")
+  @RequirePermissions("pops.menu.manage")
+  setTableCustomerQrEnabled(
+    @CurrentUser() user: AccessJwtPayload,
+    @Param("tableId") tableId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = setTableCustomerQrEnabledSchema.parse(body);
+    return this.tables.setCustomerQrEnabled(user.organizationId, tableId, parsed.enabled);
   }
 
   @Patch(":tableId")
