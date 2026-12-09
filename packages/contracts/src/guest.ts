@@ -101,3 +101,25 @@ export type GuestFeedbackResponse = z.infer<typeof guestFeedbackResponseSchema>;
 export type GuestPay = z.infer<typeof guestPaySchema>;
 export type GuestPayResponse = z.infer<typeof guestPayResponseSchema>;
 export type GuestPaymentMethod = z.infer<typeof paymentMethodSchema>;
+
+export const guestStaffServiceRequestSchema = z.object({
+  id: z.string().uuid(),
+  tableId: z.string().uuid().nullable(),
+  tableNumber: z.string(),
+  kind: guestServiceKindSchema,
+  note: z.string().nullable(),
+  status: z.enum(["open", "acked", "done"]),
+  routeTarget: z.enum(["waiter", "system"]),
+  assignedWaiterId: z.string().uuid().nullable(),
+  assignedWaiterName: z.string().nullable(),
+  createdAt: z.string(),
+  acknowledgedAt: z.string().nullable(),
+  resolvedAt: z.string().nullable(),
+});
+
+export const updateGuestStaffServiceRequestSchema = z.object({
+  status: z.enum(["acked", "done"]),
+});
+
+export type GuestStaffServiceRequest = z.infer<typeof guestStaffServiceRequestSchema>;
+export type UpdateGuestStaffServiceRequest = z.infer<typeof updateGuestStaffServiceRequestSchema>;

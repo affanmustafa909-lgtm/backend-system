@@ -52,6 +52,13 @@ export const popsGuestServiceRequests = pgTable("pops_guest_service_requests", {
   kind: text("kind").notNull().default("call_waiter"),
   note: text("note"),
   status: text("status").notNull().default("open"),
+  /** Waiter currently on this table (from open KOT / held bill). Null → routed to system. */
+  assignedWaiterId: uuid("assigned_waiter_id"),
+  assignedWaiterName: text("assigned_waiter_name"),
+  /** waiter = notify assigned server first; system = floor-wide / admin alerts */
+  routeTarget: text("route_target").notNull().default("system"),
+  acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type {
   GuestCreateOrder,
   GuestCreateOrderResponse,
@@ -16,6 +16,8 @@ import type {
   GuestPayResponse,
   GuestPaymentMethod,
   GuestServiceRequest,
+  GuestStaffServiceRequest,
+  UpdateGuestStaffServiceRequest,
 } from "@platform/contracts";
 import {
   PAYMENT_METHOD_LABELS,
@@ -366,14 +368,13 @@ export class GuestService {
           onlineGatewayReady: false,
         };
       }
-      await this.db.insert(popsGuestServiceRequests).values({
+      await this.recordServiceRequest({
         organizationId: ctx.org.id,
         branchId: ctx.table.branchId,
         tableId: ctx.table.id,
         tableNumber: ctx.table.tableNumber,
         kind: "request_bill",
         note: `Guest pay plan: ${planText}${note ? ` · ${note}` : ""}`,
-        status: "open",
       });
       return {
         ok: true,
@@ -402,14 +403,13 @@ export class GuestService {
     }
 
     const completed = await this.billing.completeBill(ctx.org.id, bill.id, { payments });
-    await this.db.insert(popsGuestServiceRequests).values({
+    await this.recordServiceRequest({
       organizationId: ctx.org.id,
       branchId: ctx.table.branchId,
       tableId: ctx.table.id,
       tableNumber: ctx.table.tableNumber,
       kind: "request_bill",
       note: `Guest settled: ${planText}${note ? ` · ${note}` : ""}`,
-      status: "open",
     });
 
     return {
@@ -445,20 +445,217 @@ export class GuestService {
 
   async createServiceRequest(input: GuestServiceRequest): Promise<{ ok: true; id: string }> {
     const ctx = await this.resolveGuestContext(input.menuToken, input.tableToken);
+    const id = await this.recordServiceRequest({
+      organizationId: ctx.org.id,
+      branchId: ctx.table.branchId,
+      tableId: ctx.table.id,
+      tableNumber: ctx.table.tableNumber,
+      kind: input.kind ?? "call_waiter",
+      note: input.note?.trim() || null,
+    });
+    return { ok: true, id };
+  }
+
+  async listServiceRequests(
+    organizationId: string,
+    branchCode: string,
+  ): Promise<GuestStaffServiceRequest[]> {
+    await this.ensureServiceRequestColumns();
+    const code = branchCode.trim();
+    if (!code) throw new BadRequestException("branchCode is required");
+    const [branch] = await this.db
+      .select({ id: popsBranches.id })
+      .from(popsBranches)
+      .where(and(eq(popsBranches.organizationId, organizationId), eq(popsBranches.code, code)))
+      .limit(1);
+    if (!branch) throw new NotFoundException("Branch not found");
+
+    const rows = await this.db
+      .select()
+      .from(popsGuestServiceRequests)
+      .where(
+        and(
+          eq(popsGuestServiceRequests.organizationId, organizationId),
+          eq(popsGuestServiceRequests.branchId, branch.id),
+          inArray(popsGuestServiceRequests.status, ["open", "acked"]),
+        ),
+      )
+      .orderBy(desc(popsGuestServiceRequests.createdAt))
+      .limit(80);
+
+    return rows.map((row) => this.mapStaffServiceRequest(row));
+  }
+
+  async updateServiceRequest(
+    organizationId: string,
+    requestId: string,
+    input: UpdateGuestStaffServiceRequest,
+  ): Promise<GuestStaffServiceRequest> {
+    await this.ensureServiceRequestColumns();
+    const [existing] = await this.db
+      .select()
+      .from(popsGuestServiceRequests)
+      .where(
+        and(
+          eq(popsGuestServiceRequests.id, requestId),
+          eq(popsGuestServiceRequests.organizationId, organizationId),
+        ),
+      )
+      .limit(1);
+    if (!existing) throw new NotFoundException("Service request not found");
+
+    const now = new Date();
+    const [row] = await this.db
+      .update(popsGuestServiceRequests)
+      .set({
+        status: input.status,
+        acknowledgedAt:
+          input.status === "acked" || input.status === "done"
+            ? existing.acknowledgedAt ?? now
+            : existing.acknowledgedAt,
+        resolvedAt: input.status === "done" ? now : existing.resolvedAt,
+      })
+      .where(eq(popsGuestServiceRequests.id, requestId))
+      .returning();
+    if (!row) throw new NotFoundException("Service request not found");
+    return this.mapStaffServiceRequest(row);
+  }
+
+  private mapStaffServiceRequest(
+    row: typeof popsGuestServiceRequests.$inferSelect,
+  ): GuestStaffServiceRequest {
+    const kind =
+      row.kind === "request_bill" || row.kind === "water" || row.kind === "help"
+        ? row.kind
+        : "call_waiter";
+    const status = row.status === "acked" || row.status === "done" ? row.status : "open";
+    const routeTarget = row.routeTarget === "waiter" ? "waiter" : "system";
+    return {
+      id: row.id,
+      tableId: row.tableId,
+      tableNumber: row.tableNumber,
+      kind,
+      note: row.note,
+      status,
+      routeTarget,
+      assignedWaiterId: row.assignedWaiterId ?? null,
+      assignedWaiterName: row.assignedWaiterName ?? null,
+      createdAt: row.createdAt.toISOString(),
+      acknowledgedAt: row.acknowledgedAt?.toISOString() ?? null,
+      resolvedAt: row.resolvedAt?.toISOString() ?? null,
+    };
+  }
+
+  private async recordServiceRequest(input: {
+    organizationId: string;
+    branchId: string;
+    tableId: string;
+    tableNumber: string;
+    kind: string;
+    note: string | null;
+  }): Promise<string> {
+    await this.ensureServiceRequestColumns();
+    const assignee = await this.resolveTableWaiter(input.branchId, input.tableNumber);
     const [row] = await this.db
       .insert(popsGuestServiceRequests)
       .values({
-        organizationId: ctx.org.id,
-        branchId: ctx.table.branchId,
-        tableId: ctx.table.id,
-        tableNumber: ctx.table.tableNumber,
-        kind: input.kind ?? "call_waiter",
-        note: input.note?.trim() || null,
+        organizationId: input.organizationId,
+        branchId: input.branchId,
+        tableId: input.tableId,
+        tableNumber: input.tableNumber,
+        kind: input.kind,
+        note: input.note,
         status: "open",
+        assignedWaiterId: assignee?.id ?? null,
+        assignedWaiterName: assignee?.name ?? null,
+        routeTarget: assignee ? "waiter" : "system",
       })
       .returning({ id: popsGuestServiceRequests.id });
     if (!row) throw new BadRequestException("Could not create service request");
-    return { ok: true, id: row.id };
+    return row.id;
+  }
+
+  /** Prefer open KOT creator, else held-bill waiter for this table. */
+  private async resolveTableWaiter(
+    branchId: string,
+    tableNumber: string,
+  ): Promise<{ id: string; name: string } | null> {
+    const stationLabel = dineInTableLabel(tableNumber);
+    const want = stationLabel.trim().replace(/\s+/g, " ").toLowerCase();
+
+    const openTickets = await this.db
+      .select({
+        createdByUserId: popsKitchenTickets.createdByUserId,
+        createdByName: popsKitchenTickets.createdByName,
+        stationLabel: popsKitchenTickets.stationLabel,
+      })
+      .from(popsKitchenTickets)
+      .where(and(eq(popsKitchenTickets.branchId, branchId), ne(popsKitchenTickets.status, "done")))
+      .orderBy(desc(popsKitchenTickets.createdAt))
+      .limit(40);
+
+    const ticket = openTickets.find(
+      (t) => t.stationLabel.trim().replace(/\s+/g, " ").toLowerCase() === want,
+    );
+    if (ticket?.createdByUserId) {
+      return {
+        id: ticket.createdByUserId,
+        name: ticket.createdByName?.trim() || "Waiter",
+      };
+    }
+
+    const heldBills = await this.db
+      .select({
+        waiterId: popsBills.waiterId,
+        waiterName: popsBills.waiterName,
+        tableLabel: popsBills.tableLabel,
+      })
+      .from(popsBills)
+      .where(and(eq(popsBills.branchId, branchId), eq(popsBills.status, "held")))
+      .orderBy(desc(popsBills.createdAt))
+      .limit(40);
+
+    const bill = heldBills.find(
+      (b) => b.tableLabel.trim().replace(/\s+/g, " ").toLowerCase() === want,
+    );
+    if (bill?.waiterId) {
+      return {
+        id: bill.waiterId,
+        name: bill.waiterName?.trim() || "Waiter",
+      };
+    }
+
+    return null;
+  }
+
+  private serviceColumnsReady = false;
+
+  private async ensureServiceRequestColumns(): Promise<void> {
+    if (this.serviceColumnsReady) return;
+    try {
+      await this.db.execute(
+        sql`ALTER TABLE pops_guest_service_requests ADD COLUMN IF NOT EXISTS assigned_waiter_id uuid`,
+      );
+      await this.db.execute(
+        sql`ALTER TABLE pops_guest_service_requests ADD COLUMN IF NOT EXISTS assigned_waiter_name text`,
+      );
+      await this.db.execute(
+        sql`ALTER TABLE pops_guest_service_requests ADD COLUMN IF NOT EXISTS route_target text NOT NULL DEFAULT 'system'`,
+      );
+      await this.db.execute(
+        sql`ALTER TABLE pops_guest_service_requests ADD COLUMN IF NOT EXISTS acknowledged_at timestamptz`,
+      );
+      await this.db.execute(
+        sql`ALTER TABLE pops_guest_service_requests ADD COLUMN IF NOT EXISTS resolved_at timestamptz`,
+      );
+      this.serviceColumnsReady = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/already exists|duplicate/i.test(msg)) {
+        // Table may not exist yet on brand-new DBs — insert will surface that.
+        this.serviceColumnsReady = true;
+      }
+    }
   }
 
   async submitFeedback(input: GuestFeedback): Promise<GuestFeedbackResponse> {
