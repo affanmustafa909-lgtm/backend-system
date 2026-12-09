@@ -36,7 +36,7 @@ import {
 import { DRIZZLE } from "../drizzle/drizzle.tokens";
 import { SecurityService } from "../security/security.service";
 import { PLATFORM_SENTINEL_ORG_ID, type AccessJwtPayload } from "./jwt.types";
-import { membershipLoginColumns, orgLoginColumns } from "./org-login-columns";
+import { membershipLoginColumns, orgLoginColumns, userLoginColumns } from "./org-login-columns";
 import {
   buildOtpAuthUrl,
   decryptSecret,
@@ -579,21 +579,46 @@ export class AuthService implements OnModuleInit {
     }
   }
 
+  /** Optional MFA fields — never fail password login if columns are not migrated yet. */
+  private async loadUserTotpState(
+    userId: string,
+  ): Promise<{ totpSecretEnc: string | null; totpEnabledAt: Date | null } | null> {
+    try {
+      const rows = await this.db
+        .select({
+          totpSecretEnc: users.totpSecretEnc,
+          totpEnabledAt: users.totpEnabledAt,
+        })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      return rows[0] ?? null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/totp_|does not exist|column/i.test(msg)) {
+        this.logger.warn(`TOTP columns missing — MFA skipped until schema ensure: ${msg}`);
+        return null;
+      }
+      throw err;
+    }
+  }
+
   private async loginInner(normalizedEmail: string, password: string) {
-      const userSelect = {
-      id: users.id,
-      email: users.email,
-      passwordHash: users.passwordHash,
-      status: users.status,
-      platformRole: users.platformRole,
-      totpSecretEnc: users.totpSecretEnc,
-      totpEnabledAt: users.totpEnabledAt,
-    };
-    const row = await this.db.select(userSelect).from(users).where(eq(users.email, normalizedEmail)).limit(1);
+    const row = await this.db
+      .select(userLoginColumns)
+      .from(users)
+      .where(eq(users.email, normalizedEmail))
+      .limit(1);
     // Case-insensitive fallback for older rows stored with mixed case.
     const user =
       row[0] ??
-      (await this.db.select(userSelect).from(users).where(sql`lower(${users.email}) = ${normalizedEmail}`).limit(1))[0];
+      (
+        await this.db
+          .select(userLoginColumns)
+          .from(users)
+          .where(sql`lower(${users.email}) = ${normalizedEmail}`)
+          .limit(1)
+      )[0];
     if (!user) {
       await this.security.logEvent({
         eventType: "login_failed",
@@ -636,7 +661,8 @@ export class AuthService implements OnModuleInit {
 
     // Platform Super Admin — no org membership required.
     if (user.platformRole === "super_admin") {
-      if (user.totpEnabledAt && user.totpSecretEnc) {
+      const totp = await this.loadUserTotpState(user.id);
+      if (totp?.totpEnabledAt && totp.totpSecretEnc) {
         const mfaToken = await this.jwt.signAsync(
           { sub: user.id, purpose: "mfa_pending", email: user.email },
           { expiresIn: "5m" },
@@ -1070,19 +1096,18 @@ export class AuthService implements OnModuleInit {
     }
 
     const rows = await this.db
-      .select({
-        id: users.id,
-        email: users.email,
-        platformRole: users.platformRole,
-        status: users.status,
-        totpSecretEnc: users.totpSecretEnc,
-        totpEnabledAt: users.totpEnabledAt,
-      })
+      .select(userLoginColumns)
       .from(users)
       .where(eq(users.id, payload.sub))
       .limit(1);
     const user = rows[0];
-    if (!user || user.platformRole !== "super_admin" || !user.totpEnabledAt || !user.totpSecretEnc) {
+    const totp = user ? await this.loadUserTotpState(user.id) : null;
+    if (
+      !user ||
+      user.platformRole !== "super_admin" ||
+      !totp?.totpEnabledAt ||
+      !totp.totpSecretEnc
+    ) {
       throw new UnauthorizedException("Authenticator is not configured for this account.");
     }
     if (user.status === "inactive" || user.status === "suspended" || user.status === "deleted") {
@@ -1091,7 +1116,7 @@ export class AuthService implements OnModuleInit {
 
     let secret: string;
     try {
-      secret = decryptSecret(user.totpSecretEnc, this.mfaPassphrase());
+      secret = decryptSecret(totp.totpSecretEnc, this.mfaPassphrase());
     } catch {
       throw new InternalServerErrorException("Could not read authenticator secret. Contact support.");
     }
@@ -1113,15 +1138,13 @@ export class AuthService implements OnModuleInit {
     if (user.platformRole !== "super_admin" && user.role !== "super_admin") {
       throw new ForbiddenException("Only Super Admin can manage authenticator settings.");
     }
-    const rows = await this.db
-      .select({ totpEnabledAt: users.totpEnabledAt })
-      .from(users)
-      .where(eq(users.id, user.sub))
-      .limit(1);
-    const enabledAt = rows[0]?.totpEnabledAt ?? null;
+    const totp = await this.loadUserTotpState(user.sub);
+    if (!totp) {
+      return { enabled: false, enabledAt: null };
+    }
     return {
-      enabled: Boolean(enabledAt),
-      enabledAt: enabledAt ? enabledAt.toISOString() : null,
+      enabled: Boolean(totp.totpEnabledAt),
+      enabledAt: totp.totpEnabledAt ? totp.totpEnabledAt.toISOString() : null,
     };
   }
 

@@ -1,4 +1,4 @@
-import { organizationMemberships, organizations } from "@platform/database-pg";
+import { organizationMemberships, organizations, users } from "@platform/database-pg";
 
 /**
  * Stable column sets for auth login / refresh / PIN.
@@ -25,4 +25,13 @@ export const membershipLoginColumns = {
   active: organizationMemberships.active,
   navAllowlist: organizationMemberships.navAllowlist,
   staffPinHash: organizationMemberships.staffPinHash,
+} as const;
+
+/** Base user columns for password login — never include MFA fields here (schema lag). */
+export const userLoginColumns = {
+  id: users.id,
+  email: users.email,
+  passwordHash: users.passwordHash,
+  status: users.status,
+  platformRole: users.platformRole,
 } as const;

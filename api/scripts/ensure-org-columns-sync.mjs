@@ -10,7 +10,7 @@ import { resolveWorkspaceRoot } from "./resolve-workspace.mjs";
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const apiRoot = join(scriptDir, "..");
 
-/** Keep in sync with packages/database-pg/src/schema/organizations.ts */
+/** Keep in sync with packages/database-pg/src/schema/organizations.ts + users MFA columns. */
 const ORG_STATEMENTS = [
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS enabled_modules jsonb`,
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS fbr_allowed boolean NOT NULL DEFAULT false`,
@@ -23,6 +23,10 @@ const ORG_STATEMENTS = [
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS pra_fake_invoice_seq integer NOT NULL DEFAULT 0`,
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS public_menu_slug text`,
   `CREATE UNIQUE INDEX IF NOT EXISTS organizations_public_menu_slug_uidx ON organizations (public_menu_slug) WHERE public_menu_slug IS NOT NULL`,
+  // Super Admin Google Authenticator — must exist before login selects MFA state.
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc text`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled_at timestamptz`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_secret_enc text`,
 ];
 
 export function ensureOrgColumnsSync() {
