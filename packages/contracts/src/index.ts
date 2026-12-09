@@ -10,6 +10,7 @@ export * from "./menu";
 export * from "./notifications";
 export * from "./multi-branch";
 export * from "./tables";
+export * from "./guest";
 export * from "./module-manifest";
 export * from "./operations";
 export * from "./pharmacy";

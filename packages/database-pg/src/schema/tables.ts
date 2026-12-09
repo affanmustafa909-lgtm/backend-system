@@ -31,5 +31,41 @@ export const popsTables = pgTable("pops_tables", {
   seats: integer("seats").notNull().default(4),
   sortOrder: integer("sort_order").notNull().default(0),
   isActive: boolean("is_active").notNull().default(true),
+  /** Unguessable token for customer QR `/m/{menuToken}/t/{publicQrToken}`. */
+  publicQrToken: text("public_qr_token"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Guest “Call staff” / service requests from table QR. */
+export const popsGuestServiceRequests = pgTable("pops_guest_service_requests", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  branchId: uuid("branch_id")
+    .notNull()
+    .references(() => popsBranches.id, { onDelete: "cascade" }),
+  tableId: uuid("table_id").references(() => popsTables.id, { onDelete: "set null" }),
+  tableNumber: text("table_number").notNull(),
+  kind: text("kind").notNull().default("call_waiter"),
+  note: text("note"),
+  status: text("status").notNull().default("open"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Guest feedback / review from table QR journey. */
+export const popsGuestFeedback = pgTable("pops_guest_feedback", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  branchId: uuid("branch_id")
+    .notNull()
+    .references(() => popsBranches.id, { onDelete: "cascade" }),
+  tableId: uuid("table_id").references(() => popsTables.id, { onDelete: "set null" }),
+  tableNumber: text("table_number"),
+  orderRef: text("order_ref"),
+  rating: integer("rating").notNull(),
+  comment: text("comment"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

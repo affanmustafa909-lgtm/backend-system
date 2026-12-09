@@ -219,7 +219,7 @@ export const updateMenuItemSchema = z.object({
   simplePrice: z.boolean().optional(),
 });
 
-/** Public customer menu (view-only) — one unique slug per restaurant business. */
+/** Public customer menu — house QR is view-only; table QR unlocks guest journey. */
 export const publicRestaurantMenuSchema = z.object({
   menuToken: z.string().min(1),
   restaurantName: z.string(),
@@ -228,7 +228,28 @@ export const publicRestaurantMenuSchema = z.object({
   branchName: z.string(),
   categories: z.array(menuCategorySchema),
   items: z.array(menuItemSchema),
-  viewOnly: z.literal(true),
+  /** True for house `/m/{token}` QR; false when opened via per-table QR. */
+  viewOnly: z.boolean(),
+  table: z
+    .object({
+      id: z.string().uuid(),
+      number: z.string(),
+      token: z.string(),
+    })
+    .nullable()
+    .optional(),
+  guestJourney: z
+    .object({
+      order: z.boolean(),
+      kitchen: z.boolean(),
+      status: z.boolean(),
+      callStaff: z.boolean(),
+      payment: z.boolean(),
+      feedback: z.boolean(),
+    })
+    .optional(),
+  googleReviewUrl: z.string().nullable().optional(),
+  paymentHint: z.string().nullable().optional(),
 });
 
 export const restaurantMenuQrSchema = z.object({

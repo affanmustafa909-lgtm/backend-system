@@ -5,14 +5,17 @@ import {
   NotFoundException,
   OnModuleInit,
 } from "@nestjs/common";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
 import type {
   CreateRestaurantTable,
   CreateSeatingSection,
+  TableCustomerQr,
   UpdateRestaurantTable,
   UpdateSeatingSection,
 } from "@platform/contracts";
 import {
+  organizations,
   popsBranches,
   popsSeatingSections,
   popsTables,
@@ -20,6 +23,10 @@ import {
 } from "@platform/database-pg";
 import { DRIZZLE } from "../drizzle/drizzle.tokens";
 import { dineInTableLabel, loadBranchTableBookings, normalizeTableLabel } from "./table-booking";
+
+function newTableQrToken(): string {
+  return randomBytes(9).toString("base64url");
+}
 
 const DEFAULT_FLOOR: { section: string; tables: { number: string; seats: number }[] }[] = [
   {
@@ -61,6 +68,7 @@ export class TablesService implements OnModuleInit {
   async getBranchFloor(organizationId: string, branchCode: string) {
     const branch = await this.resolveBranch(organizationId, branchCode);
     await this.seedBranchFloorIfEmpty(branch);
+    const menuToken = await this.readPublicMenuSlug(organizationId);
 
     const sections = await this.db
       .select()
@@ -86,13 +94,15 @@ export class TablesService implements OnModuleInit {
     return {
       branchCode: branch.code,
       sections: sections.map((s) => this.mapSection(s)),
-      tables: tables.map((t) => this.mapTable(t, bookings)),
+      tables: tables.map((t) => this.mapTable(t, bookings, menuToken)),
     };
   }
 
   async getBranchFloorAdmin(organizationId: string, branchCode: string) {
     const branch = await this.resolveBranch(organizationId, branchCode);
     await this.seedBranchFloorIfEmpty(branch);
+    await this.ensureTablePublicQrTokens(organizationId, branch.id);
+    const menuToken = await this.readPublicMenuSlug(organizationId);
 
     const sections = await this.db
       .select()
@@ -111,7 +121,81 @@ export class TablesService implements OnModuleInit {
     return {
       branchCode: branch.code,
       sections: sections.map((s) => this.mapSection(s)),
-      tables: tables.map((t) => this.mapTable(t, bookings)),
+      tables: tables.map((t) => this.mapTable(t, bookings, menuToken)),
+    };
+  }
+
+  /** Staff: ensure tokens + return printable customer path for one table. */
+  async getTableCustomerQr(organizationId: string, tableId: string): Promise<TableCustomerQr> {
+    await this.ensureTablePublicQrTokens(organizationId);
+    let table = await this.getTable(organizationId, tableId);
+    let token = table.publicQrToken?.trim() || null;
+    if (!token) {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const candidate = newTableQrToken();
+        try {
+          const [updated] = await this.db
+            .update(popsTables)
+            .set({ publicQrToken: candidate })
+            .where(and(eq(popsTables.id, tableId), isNull(popsTables.publicQrToken)))
+            .returning();
+          if (updated?.publicQrToken) {
+            table = updated;
+            token = updated.publicQrToken;
+            break;
+          }
+          table = await this.getTable(organizationId, tableId);
+          token = table.publicQrToken?.trim() || null;
+          if (token) break;
+        } catch {
+          /* unique collision */
+        }
+      }
+    }
+    if (!token) throw new BadRequestException("Could not assign table QR token");
+
+    const [org] = await this.db
+      .select({ name: organizations.name, publicMenuSlug: organizations.publicMenuSlug })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1);
+    if (!org) throw new NotFoundException("Business not found");
+
+    let menuToken = org.publicMenuSlug?.trim() ?? null;
+    if (!menuToken) {
+      const candidate = randomBytes(9).toString("base64url");
+      const [assigned] = await this.db
+        .update(organizations)
+        .set({ publicMenuSlug: candidate, updatedAt: new Date() })
+        .where(and(eq(organizations.id, organizationId), isNull(organizations.publicMenuSlug)))
+        .returning({ publicMenuSlug: organizations.publicMenuSlug });
+      menuToken = assigned?.publicMenuSlug?.trim() ?? null;
+      if (!menuToken) {
+        const [fresh] = await this.db
+          .select({ publicMenuSlug: organizations.publicMenuSlug })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId))
+          .limit(1);
+        menuToken = fresh?.publicMenuSlug?.trim() ?? candidate;
+      }
+    }
+
+    const [branch] = await this.db
+      .select({ code: popsBranches.code, name: popsBranches.name })
+      .from(popsBranches)
+      .where(eq(popsBranches.id, table.branchId))
+      .limit(1);
+    if (!branch) throw new NotFoundException("Branch not found");
+
+    return {
+      tableId: table.id,
+      tableNumber: table.tableNumber,
+      menuToken,
+      tableToken: token,
+      path: `/m/${menuToken}/t/${token}`,
+      restaurantName: org.name,
+      branchCode: branch.code,
+      branchName: branch.name,
     };
   }
 
@@ -171,10 +255,60 @@ export class TablesService implements OnModuleInit {
         tableNumber: input.tableNumber.trim().toUpperCase(),
         seats: input.seats ?? 4,
         sortOrder: input.sortOrder ?? 0,
+        publicQrToken: newTableQrToken(),
       })
       .returning();
     if (!row) throw new BadRequestException("Failed to create table");
     return this.mapTable(row);
+  }
+
+  /** Ensure every active table has a public QR token (idempotent). */
+  async ensureTablePublicQrTokens(organizationId: string, branchId?: string): Promise<void> {
+    try {
+      const where = branchId
+        ? and(eq(popsTables.organizationId, organizationId), eq(popsTables.branchId, branchId), isNull(popsTables.publicQrToken))
+        : and(eq(popsTables.organizationId, organizationId), isNull(popsTables.publicQrToken));
+      const missing = await this.db.select({ id: popsTables.id }).from(popsTables).where(where);
+      for (const row of missing) {
+        for (let attempt = 0; attempt < 6; attempt++) {
+          try {
+            await this.db
+              .update(popsTables)
+              .set({ publicQrToken: newTableQrToken() })
+              .where(and(eq(popsTables.id, row.id), isNull(popsTables.publicQrToken)));
+            break;
+          } catch {
+            /* unique collision */
+          }
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/public_qr_token|does not exist/i.test(msg)) throw err;
+    }
+  }
+
+  async resolveTableByPublicToken(organizationId: string, tableToken: string) {
+    const token = tableToken.trim();
+    if (!token) return null;
+    try {
+      const [row] = await this.db
+        .select()
+        .from(popsTables)
+        .where(
+          and(
+            eq(popsTables.organizationId, organizationId),
+            eq(popsTables.publicQrToken, token),
+            eq(popsTables.isActive, true),
+          ),
+        )
+        .limit(1);
+      return row ?? null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/public_qr_token|does not exist/i.test(msg)) return null;
+      throw err;
+    }
   }
 
   async updateTable(organizationId: string, tableId: string, input: UpdateRestaurantTable) {
@@ -241,8 +375,22 @@ export class TablesService implements OnModuleInit {
           tableNumber: t.number,
           seats: t.seats,
           sortOrder: ti,
+          publicQrToken: newTableQrToken(),
         });
       }
+    }
+  }
+
+  private async readPublicMenuSlug(organizationId: string): Promise<string | null> {
+    try {
+      const [org] = await this.db
+        .select({ publicMenuSlug: organizations.publicMenuSlug })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId))
+        .limit(1);
+      return org?.publicMenuSlug?.trim() || null;
+    } catch {
+      return null;
     }
   }
 
@@ -258,8 +406,13 @@ export class TablesService implements OnModuleInit {
   private mapTable(
     row: typeof popsTables.$inferSelect,
     bookings?: Map<string, { orderRef: string | null }>,
+    menuToken?: string | null,
   ) {
     const booking = bookings?.get(normalizeTableLabel(dineInTableLabel(row.tableNumber)));
+    const publicQrToken =
+      "publicQrToken" in row && typeof row.publicQrToken === "string" ? row.publicQrToken : null;
+    const customerPath =
+      menuToken && publicQrToken ? `/m/${menuToken}/t/${publicQrToken}` : null;
     return {
       id: row.id,
       sectionId: row.sectionId,
@@ -269,6 +422,8 @@ export class TablesService implements OnModuleInit {
       isActive: row.isActive,
       bookingStatus: booking ? ("booked" as const) : ("free" as const),
       bookedOrderRef: booking?.orderRef ?? null,
+      publicQrToken,
+      customerPath,
     };
   }
 

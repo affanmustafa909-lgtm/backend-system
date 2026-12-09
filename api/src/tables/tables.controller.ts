@@ -64,6 +64,12 @@ export class TablesController {
     return this.tables.createTable(user.organizationId, createRestaurantTableSchema.parse(body));
   }
 
+  @Get(":tableId/customer-qr")
+  @RequirePermissions("pops.menu.manage")
+  getTableCustomerQr(@CurrentUser() user: AccessJwtPayload, @Param("tableId") tableId: string) {
+    return this.tables.getTableCustomerQr(user.organizationId, tableId);
+  }
+
   @Patch(":tableId")
   @RequirePermissions("pops.menu.manage")
   updateTable(

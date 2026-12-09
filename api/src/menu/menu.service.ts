@@ -19,10 +19,12 @@ import type {
 import { isRestaurantFamilySystemType } from "@platform/contracts";
 import {
   organizations,
+  platformSettings,
   popsBranches,
   popsMenuCategories,
   popsMenuItemVariants,
   popsMenuItems,
+  popsTables,
   type PlatformPgDb,
 } from "@platform/database-pg";
 import { DRIZZLE } from "../drizzle/drizzle.tokens";
@@ -312,8 +314,11 @@ export class MenuService implements OnModuleInit {
     };
   }
 
-  /** Unauthenticated customer menu card — view only. */
-  async getPublicRestaurantMenu(menuToken: string): Promise<PublicRestaurantMenu> {
+  /** Unauthenticated customer menu — table token unlocks guest ordering journey. */
+  async getPublicRestaurantMenu(
+    menuToken: string,
+    tableToken?: string,
+  ): Promise<PublicRestaurantMenu> {
     const token = menuToken.trim();
     if (!token) throw new NotFoundException("Menu not found");
 
@@ -326,19 +331,98 @@ export class MenuService implements OnModuleInit {
     }
 
     const slug = await this.ensurePublicMenuSlug(org.id);
-    const branch = await this.resolvePublicMenuBranch(org.id);
-    const menu = await this.getBranchMenu(org.id, branch.code);
+    const defaultBranch = await this.resolvePublicMenuBranch(org.id);
+    let branchCode = defaultBranch.code;
+    let branchName = defaultBranch.name;
+    let tableInfo: PublicRestaurantMenu["table"] = null;
+    let viewOnly = true;
+
+    if (tableToken?.trim()) {
+      const table = await this.resolvePublicTable(org.id, tableToken.trim());
+      if (!table) throw new NotFoundException("Table QR not found");
+      tableInfo = {
+        id: table.id,
+        number: table.tableNumber,
+        token: table.publicQrToken ?? tableToken.trim(),
+      };
+      viewOnly = false;
+      const [tableBranch] = await this.db
+        .select({ code: popsBranches.code, name: popsBranches.name })
+        .from(popsBranches)
+        .where(eq(popsBranches.id, table.branchId))
+        .limit(1);
+      if (tableBranch) {
+        branchCode = tableBranch.code;
+        branchName = tableBranch.name;
+      }
+    }
+
+    const menu = await this.getBranchMenu(org.id, branchCode);
+    const googleReviewUrl = await this.readGoogleReviewUrl(org.id);
 
     return {
       menuToken: slug,
       restaurantName: org.name,
       systemType: org.systemType,
       branchCode: menu.branchCode,
-      branchName: branch.name,
+      branchName,
       categories: menu.categories,
       items: menu.items,
-      viewOnly: true,
+      viewOnly,
+      table: tableInfo,
+      guestJourney: viewOnly
+        ? undefined
+        : {
+            order: true,
+            kitchen: true,
+            status: true,
+            callStaff: true,
+            payment: true,
+            feedback: true,
+          },
+      googleReviewUrl,
+      paymentHint: viewOnly ? null : "Pay at table or counter — ask staff when ready",
     };
+  }
+
+  private async resolvePublicTable(organizationId: string, tableToken: string) {
+    try {
+      const [row] = await this.db
+        .select()
+        .from(popsTables)
+        .where(
+          and(
+            eq(popsTables.organizationId, organizationId),
+            eq(popsTables.publicQrToken, tableToken),
+            eq(popsTables.isActive, true),
+          ),
+        )
+        .limit(1);
+      return row ?? null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/public_qr_token|does not exist/i.test(msg)) return null;
+      throw err;
+    }
+  }
+
+  private async readGoogleReviewUrl(organizationId: string): Promise<string | null> {
+    try {
+      const [row] = await this.db
+        .select({ value: platformSettings.value })
+        .from(platformSettings)
+        .where(eq(platformSettings.key, `org.${organizationId}.google_review_url`))
+        .limit(1);
+      const v = row?.value;
+      if (typeof v === "string" && /^https?:\/\//i.test(v.trim())) return v.trim();
+      if (v && typeof v === "object" && "url" in v && typeof (v as { url: unknown }).url === "string") {
+        const url = String((v as { url: string }).url).trim();
+        return /^https?:\/\//i.test(url) ? url : null;
+      }
+    } catch {
+      /* settings table / key optional */
+    }
+    return null;
   }
 
   private async requireRestaurantFamilyOrg(organizationId: string) {

@@ -19,7 +19,24 @@ export const restaurantTableSchema = z.object({
   /** Present on floor reads — table is booked while an open order occupies it. */
   bookingStatus: tableBookingStatusSchema.optional().default("free"),
   bookedOrderRef: z.string().nullable().optional(),
+  /** Customer QR token for `/m/{menuToken}/t/{publicQrToken}`. */
+  publicQrToken: z.string().nullable().optional(),
+  /** Absolute path for this table’s customer link (when menu token known). */
+  customerPath: z.string().nullable().optional(),
 });
+
+export const tableCustomerQrSchema = z.object({
+  tableId: z.string().uuid(),
+  tableNumber: z.string(),
+  menuToken: z.string(),
+  tableToken: z.string(),
+  path: z.string(),
+  restaurantName: z.string(),
+  branchCode: z.string(),
+  branchName: z.string(),
+});
+
+export type TableCustomerQr = z.infer<typeof tableCustomerQrSchema>;
 
 export const branchFloorSchema = z.object({
   branchCode: z.string(),

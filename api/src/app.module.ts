@@ -26,6 +26,7 @@ import { EmbroideryModule } from "./embroidery/embroidery.module";
 import { TaqreebModule } from "./taqreeb/taqreeb.module";
 import { SecurityModule } from "./security/security.module";
 import { TablesModule } from "./tables/tables.module";
+import { GuestModule } from "./guest/guest.module";
 import { UsersModule } from "./users/users.module";
 import { PlatformModule } from "./platform/platform.module";
 import { PlatformMediaModule } from "./platform-media/platform-media.module";
@@ -65,6 +66,7 @@ import { ReportsModule } from "./reports/reports.module";
     NotificationsModule,
     KitchenModule,
     TablesModule,
+    GuestModule,
     UsersModule,
     PlatformModule,
     PlatformMediaModule,
