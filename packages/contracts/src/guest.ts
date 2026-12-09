@@ -124,17 +124,17 @@ export type GuestOrderMode = z.infer<typeof guestOrderModeSchema>;
 
 export const guestStaffServiceRequestSchema = z.object({
   id: z.string().uuid(),
-  tableId: z.string().uuid().nullable(),
+  tableId: z.string().uuid().nullable().optional().default(null),
   tableNumber: z.string(),
-  kind: guestServiceKindSchema,
-  note: z.string().nullable(),
-  status: z.enum(["open", "acked", "done"]),
-  routeTarget: z.enum(["waiter", "system"]),
-  assignedWaiterId: z.string().uuid().nullable(),
-  assignedWaiterName: z.string().nullable(),
+  kind: guestServiceKindSchema.optional().default("call_waiter"),
+  note: z.string().nullable().optional().default(null),
+  status: z.enum(["open", "acked", "done"]).optional().default("open"),
+  routeTarget: z.enum(["waiter", "system"]).optional().default("system"),
+  assignedWaiterId: z.string().uuid().nullable().optional().default(null),
+  assignedWaiterName: z.string().nullable().optional().default(null),
   createdAt: z.string(),
-  acknowledgedAt: z.string().nullable(),
-  resolvedAt: z.string().nullable(),
+  acknowledgedAt: z.string().nullable().optional().default(null),
+  resolvedAt: z.string().nullable().optional().default(null),
 });
 
 export const updateGuestStaffServiceRequestSchema = z.object({
