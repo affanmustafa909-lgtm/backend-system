@@ -31,6 +31,9 @@ export const guestOrderStatusSchema = z.object({
   totalPkr: z.number().int().nonnegative(),
   createdAt: z.string(),
   readyHint: z.string().nullable(),
+  /** Items the customer ordered — shown on status / pay screens. */
+  lines: z.array(guestOrderLineSchema).default([]),
+  notes: z.string().nullable().optional(),
   billStatus: z.enum(["held", "completed", "void", "open"]).nullable().optional(),
   paid: z.boolean().optional(),
   payments: z.array(billPaymentSchema).optional(),

@@ -257,6 +257,8 @@ export class GuestService {
         totalPkr: popsBills.totalPkr,
         status: popsBills.status,
         paymentsJson: popsBills.paymentsJson,
+        linesJson: popsBills.linesJson,
+        notes: popsBills.notes,
       })
       .from(popsBills)
       .where(
@@ -279,8 +281,18 @@ export class GuestService {
         : null;
     const payments = this.parsePaymentsJson(bill?.paymentsJson ?? null);
     const ticketLines = this.parseTicketLines(ticket.linesJson);
-    const linesTotal = ticketLines.reduce((sum, line) => sum + line.qty * line.unitPrice, 0);
+    const billLines = this.parseTicketLines(bill?.linesJson ?? null);
+    const lines = (billLines.length > 0 ? billLines : ticketLines).map((line) => ({
+      label: line.label,
+      qty: line.qty,
+      unitPrice: line.unitPrice,
+      ...(line.menuItemId ? { menuItemId: line.menuItemId } : {}),
+    }));
+    const linesTotal = lines.reduce((sum, line) => sum + line.qty * line.unitPrice, 0);
     const totalPkr = bill?.totalPkr && bill.totalPkr > 0 ? bill.totalPkr : linesTotal;
+    const rawNotes = (bill?.notes ?? ticket.notes ?? "").trim();
+    const notes =
+      rawNotes.replace(/^\[Guest QR\]\s*/i, "").trim() || null;
 
     return {
       guestOrderToken: token,
@@ -298,6 +310,8 @@ export class GuestService {
             : status === "new"
               ? "Kitchen will start shortly"
               : null,
+      lines,
+      notes,
       billStatus,
       paid: billStatus === "completed",
       payments,
