@@ -123,15 +123,27 @@ export class GuestService {
         )
         .limit(1);
 
+      const billLines = merged.map((l) => ({
+        label: l.label,
+        qty: l.qty,
+        unitPrice: l.unitPrice ?? 0,
+      }));
+
       let totalPkr = 0;
       if (held) {
         const bill = await this.billing.updateBill(ctx.org.id, held.id, {
-          lines: merged.map((l) => ({
-            label: l.label,
-            qty: l.qty,
-            unitPrice: l.unitPrice ?? 0,
-          })),
+          lines: billLines,
           notes,
+        });
+        totalPkr = bill.total;
+      } else {
+        const bill = await this.billing.createBill(ctx.org.id, {
+          branchCode: ctx.branch.code,
+          orderRef: openTicket.orderRef,
+          tableLabel: stationLabel,
+          lines: billLines,
+          notes,
+          status: "held",
         });
         totalPkr = bill.total;
       }
@@ -266,6 +278,9 @@ export class GuestService {
         ? bill.status
         : null;
     const payments = this.parsePaymentsJson(bill?.paymentsJson ?? null);
+    const ticketLines = this.parseTicketLines(ticket.linesJson);
+    const linesTotal = ticketLines.reduce((sum, line) => sum + line.qty * line.unitPrice, 0);
+    const totalPkr = bill?.totalPkr && bill.totalPkr > 0 ? bill.totalPkr : linesTotal;
 
     return {
       guestOrderToken: token,
@@ -273,7 +288,7 @@ export class GuestService {
       tableNumber,
       status,
       statusLabel: STATUS_LABELS[status] ?? status,
-      totalPkr: bill?.totalPkr ?? 0,
+      totalPkr,
       createdAt: ticket.createdAt.toISOString(),
       readyHint:
         status === "cooking"
