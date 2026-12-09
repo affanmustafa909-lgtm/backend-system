@@ -12,9 +12,14 @@ import type {
   GuestFeedback,
   GuestFeedbackResponse,
   GuestOrderStatus,
+  GuestPay,
+  GuestPayResponse,
   GuestServiceRequest,
 } from "@platform/contracts";
-import { isRestaurantFamilySystemType } from "@platform/contracts";
+import {
+  PAYMENT_METHOD_LABELS,
+  isRestaurantFamilySystemType,
+} from "@platform/contracts";
 import {
   organizations,
   platformSettings,
@@ -211,7 +216,12 @@ export class GuestService {
     if (!ticket) throw new NotFoundException("Order not found");
 
     const [bill] = await this.db
-      .select({ totalPkr: popsBills.totalPkr })
+      .select({
+        id: popsBills.id,
+        totalPkr: popsBills.totalPkr,
+        status: popsBills.status,
+        paymentsJson: popsBills.paymentsJson,
+      })
       .from(popsBills)
       .where(
         and(
@@ -224,6 +234,14 @@ export class GuestService {
 
     const status = (ticket.status as GuestOrderStatus["status"]) ?? "new";
     const tableNumber = ticket.stationLabel.replace(/^table\s+/i, "").trim() || ticket.stationLabel;
+    const billStatus =
+      bill?.status === "held" ||
+      bill?.status === "completed" ||
+      bill?.status === "void" ||
+      bill?.status === "open"
+        ? bill.status
+        : null;
+    const payments = this.parsePaymentsJson(bill?.paymentsJson ?? null);
 
     return {
       guestOrderToken: token,
@@ -241,7 +259,145 @@ export class GuestService {
             : status === "new"
               ? "Kitchen will start shortly"
               : null,
+      billStatus,
+      paid: billStatus === "completed",
+      payments,
     };
+  }
+
+  async pay(input: GuestPay): Promise<GuestPayResponse> {
+    const ctx = await this.resolveGuestContext(input.menuToken, input.tableToken);
+    const token = input.guestOrderToken.trim();
+    if (!token) throw new NotFoundException("Order not found");
+
+    const [bill] = await this.db
+      .select()
+      .from(popsBills)
+      .where(
+        and(
+          eq(popsBills.organizationId, ctx.org.id),
+          eq(popsBills.branchId, ctx.table.branchId),
+          eq(popsBills.orderRef, token),
+        ),
+      )
+      .orderBy(desc(popsBills.createdAt))
+      .limit(1);
+    if (!bill) throw new NotFoundException("Bill not found for this order");
+
+    const payments = input.payments.map((p) => ({
+      method: p.method,
+      amount: Math.max(0, Math.floor(p.amount)),
+    }));
+    const paySum = payments.reduce((s, p) => s + p.amount, 0);
+    if (paySum !== bill.totalPkr) {
+      throw new BadRequestException(
+        `Payments must total Rs ${bill.totalPkr} (got Rs ${paySum})`,
+      );
+    }
+
+    const planText = payments
+      .map((p) => `${PAYMENT_METHOD_LABELS[p.method] ?? p.method} Rs ${p.amount}`)
+      .join(" + ");
+    const note = input.note?.trim();
+    const action = input.action ?? "request_staff";
+
+    if (action === "request_staff") {
+      if (bill.status === "completed") {
+        return {
+          ok: true,
+          action: "request_staff",
+          paid: true,
+          totalPkr: bill.totalPkr,
+          payments: this.parsePaymentsJson(bill.paymentsJson),
+          message: "This bill is already paid.",
+          onlineGatewayReady: false,
+        };
+      }
+      await this.db.insert(popsGuestServiceRequests).values({
+        organizationId: ctx.org.id,
+        branchId: ctx.table.branchId,
+        tableId: ctx.table.id,
+        tableNumber: ctx.table.tableNumber,
+        kind: "request_bill",
+        note: `Guest pay plan: ${planText}${note ? ` · ${note}` : ""}`,
+        status: "open",
+      });
+      return {
+        ok: true,
+        action: "request_staff",
+        paid: false,
+        totalPkr: bill.totalPkr,
+        payments,
+        message: "Staff notified with your payment plan. They will collect at the table.",
+        onlineGatewayReady: false,
+      };
+    }
+
+    if (bill.status === "completed") {
+      return {
+        ok: true,
+        action: "settle",
+        paid: true,
+        totalPkr: bill.totalPkr,
+        payments: this.parsePaymentsJson(bill.paymentsJson),
+        message: "Already paid — thank you.",
+        onlineGatewayReady: false,
+      };
+    }
+    if (bill.status !== "held") {
+      throw new BadRequestException("This bill cannot be settled from the guest menu");
+    }
+
+    const completed = await this.billing.completeBill(ctx.org.id, bill.id, { payments });
+    await this.db.insert(popsGuestServiceRequests).values({
+      organizationId: ctx.org.id,
+      branchId: ctx.table.branchId,
+      tableId: ctx.table.id,
+      tableNumber: ctx.table.tableNumber,
+      kind: "request_bill",
+      note: `Guest settled: ${planText}${note ? ` · ${note}` : ""}`,
+      status: "open",
+    });
+
+    return {
+      ok: true,
+      action: "settle",
+      paid: true,
+      totalPkr: completed.total,
+      payments: completed.payments,
+      message: "Payment recorded. You can leave feedback when ready.",
+      onlineGatewayReady: false,
+    };
+  }
+
+  private parsePaymentsJson(paymentsJson: string | null): {
+    method: "cash" | "card" | "wallet" | "bank";
+    amount: number;
+  }[] {
+    if (!paymentsJson) return [];
+    try {
+      const raw = JSON.parse(paymentsJson) as unknown;
+      if (!Array.isArray(raw)) return [];
+      return raw
+        .map((row) => {
+          if (!row || typeof row !== "object") return null;
+          const r = row as { method?: string; amount?: number };
+          if (
+            r.method !== "cash" &&
+            r.method !== "card" &&
+            r.method !== "wallet" &&
+            r.method !== "bank"
+          ) {
+            return null;
+          }
+          const amount = typeof r.amount === "number" ? Math.floor(r.amount) : 0;
+          if (amount < 0) return null;
+          return { method: r.method, amount };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    } catch {
+      return [];
+    }
   }
 
   async createServiceRequest(input: GuestServiceRequest): Promise<{ ok: true; id: string }> {

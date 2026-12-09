@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { billPaymentSchema, paymentMethodSchema } from "./billing";
 
 export const guestServiceKindSchema = z.enum([
   "call_waiter",
@@ -30,6 +31,9 @@ export const guestOrderStatusSchema = z.object({
   totalPkr: z.number().int().nonnegative(),
   createdAt: z.string(),
   readyHint: z.string().nullable(),
+  billStatus: z.enum(["held", "completed", "void", "open"]).nullable().optional(),
+  paid: z.boolean().optional(),
+  payments: z.array(billPaymentSchema).optional(),
 });
 
 export const guestCreateOrderResponseSchema = z.object({
@@ -61,9 +65,36 @@ export const guestFeedbackResponseSchema = z.object({
   thankYouMessage: z.string(),
 });
 
+/** Customer pay — split allowed; real JazzCash/Stripe gateway is a later phase. */
+export const guestPaySchema = z.object({
+  menuToken: z.string().min(1),
+  tableToken: z.string().min(1),
+  guestOrderToken: z.string().min(1),
+  /**
+   * `request_staff` — notify waiter with the payment plan (cash/card at table).
+   * `settle` — close the held bill with the declared methods (split OK).
+   */
+  action: z.enum(["request_staff", "settle"]).default("request_staff"),
+  payments: z.array(billPaymentSchema).min(1).max(8),
+  note: z.string().max(200).optional(),
+});
+
+export const guestPayResponseSchema = z.object({
+  ok: z.literal(true),
+  action: z.enum(["request_staff", "settle"]),
+  paid: z.boolean(),
+  totalPkr: z.number().int().nonnegative(),
+  payments: z.array(billPaymentSchema),
+  message: z.string(),
+  onlineGatewayReady: z.literal(false),
+});
+
 export type GuestCreateOrder = z.infer<typeof guestCreateOrderSchema>;
 export type GuestOrderStatus = z.infer<typeof guestOrderStatusSchema>;
 export type GuestCreateOrderResponse = z.infer<typeof guestCreateOrderResponseSchema>;
 export type GuestServiceRequest = z.infer<typeof guestServiceRequestSchema>;
 export type GuestFeedback = z.infer<typeof guestFeedbackSchema>;
 export type GuestFeedbackResponse = z.infer<typeof guestFeedbackResponseSchema>;
+export type GuestPay = z.infer<typeof guestPaySchema>;
+export type GuestPayResponse = z.infer<typeof guestPayResponseSchema>;
+export type GuestPaymentMethod = z.infer<typeof paymentMethodSchema>;

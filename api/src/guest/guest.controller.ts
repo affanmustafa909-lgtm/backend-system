@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, Post } from "@nestjs/common";
 import {
   guestCreateOrderSchema,
   guestFeedbackSchema,
+  guestPaySchema,
   guestServiceRequestSchema,
 } from "@platform/contracts";
 import { GuestService } from "./guest.service";
@@ -19,6 +20,11 @@ export class GuestController {
   @Get("table-orders/:guestOrderToken")
   getOrderStatus(@Param("guestOrderToken") guestOrderToken: string) {
     return this.guest.getOrderStatus(guestOrderToken);
+  }
+
+  @Post("table-orders/pay")
+  pay(@Body() body: unknown) {
+    return this.guest.pay(guestPaySchema.parse(body));
   }
 
   @Post("service-requests")
