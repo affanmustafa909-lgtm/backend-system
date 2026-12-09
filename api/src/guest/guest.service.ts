@@ -14,12 +14,36 @@ import type {
   GuestOrderStatus,
   GuestPay,
   GuestPayResponse,
+  GuestPaymentMethod,
   GuestServiceRequest,
 } from "@platform/contracts";
 import {
   PAYMENT_METHOD_LABELS,
+  PAYMENT_METHOD_VALUES,
   isRestaurantFamilySystemType,
 } from "@platform/contracts";
+
+type GuestPaymentRow = { method: GuestPaymentMethod; amount: number };
+
+function isGuestPaymentMethod(value: unknown): value is GuestPaymentMethod {
+  return (
+    typeof value === "string" &&
+    (PAYMENT_METHOD_VALUES as readonly string[]).includes(value)
+  );
+}
+
+function asGuestPayments(
+  rows: Array<{ method: string; amount: number }> | GuestPaymentRow[],
+): GuestPaymentRow[] {
+  return rows
+    .map((row) => {
+      if (!isGuestPaymentMethod(row.method)) return null;
+      const amount = Math.floor(Number(row.amount) || 0);
+      if (amount < 0) return null;
+      return { method: row.method, amount };
+    })
+    .filter((row): row is GuestPaymentRow => Boolean(row));
+}
 import {
   organizations,
   platformSettings,
@@ -364,37 +388,27 @@ export class GuestService {
       action: "settle",
       paid: true,
       totalPkr: completed.total,
-      payments: completed.payments,
+      payments: asGuestPayments(completed.payments),
       message: "Payment recorded. You can leave feedback when ready.",
       onlineGatewayReady: false,
     };
   }
 
-  private parsePaymentsJson(paymentsJson: string | null): {
-    method: "cash" | "card" | "wallet" | "bank";
-    amount: number;
-  }[] {
+  private parsePaymentsJson(paymentsJson: string | null): GuestPaymentRow[] {
     if (!paymentsJson) return [];
     try {
       const raw = JSON.parse(paymentsJson) as unknown;
       if (!Array.isArray(raw)) return [];
-      return raw
-        .map((row) => {
-          if (!row || typeof row !== "object") return null;
+      return asGuestPayments(
+        raw.map((row) => {
+          if (!row || typeof row !== "object") return { method: "", amount: 0 };
           const r = row as { method?: string; amount?: number };
-          if (
-            r.method !== "cash" &&
-            r.method !== "card" &&
-            r.method !== "wallet" &&
-            r.method !== "bank"
-          ) {
-            return null;
-          }
-          const amount = typeof r.amount === "number" ? Math.floor(r.amount) : 0;
-          if (amount < 0) return null;
-          return { method: r.method, amount };
-        })
-        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+          return {
+            method: typeof r.method === "string" ? r.method : "",
+            amount: typeof r.amount === "number" ? r.amount : 0,
+          };
+        }),
+      );
     } catch {
       return [];
     }
