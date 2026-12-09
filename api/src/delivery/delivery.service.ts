@@ -517,7 +517,11 @@ export class DeliveryService implements OnApplicationBootstrap {
     }
 
     const anchor = row.startedAt ?? row.createdAt;
-    const mins = Math.max(0, Math.floor((Date.now() - anchor.getTime()) / 60_000));
+    const elapsed = Number.isFinite(anchor?.getTime())
+      ? Math.floor((Date.now() - anchor.getTime()) / 60_000)
+      : 0;
+    // Cap so stale/open tickets from old sessions don't show absurd wait times.
+    const mins = Math.max(0, Math.min(48 * 60, elapsed));
 
     return {
       id: row.id,
