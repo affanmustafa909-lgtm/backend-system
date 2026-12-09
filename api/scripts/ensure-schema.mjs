@@ -35,6 +35,9 @@ const TAQREEB_SCHEMA_FILES = ["ensure_taqreeb_tables.sql"];
 
 const STATEMENTS = [
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_set_password text`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc text`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled_at timestamptz`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_secret_enc text`,
   `ALTER TABLE organization_memberships ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true`,
   `ALTER TABLE organization_memberships ADD COLUMN IF NOT EXISTS nav_allowlist jsonb`,
   `ALTER TABLE organization_memberships ADD COLUMN IF NOT EXISTS last_activity_at timestamptz`,

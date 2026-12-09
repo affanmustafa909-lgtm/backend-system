@@ -15,5 +15,14 @@ export const users = pgTable("users", {
   platformRole: text("platform_role"),
   /** active | inactive | suspended | deleted (soft-deleted; email tombstoned) */
   status: text("status").notNull().default("active"),
+  /**
+   * Encrypted Google Authenticator (TOTP) secret for Super Admin MFA.
+   * Null when MFA is not enabled.
+   */
+  totpSecretEnc: text("totp_secret_enc"),
+  /** Set when MFA is confirmed; null while disabled or only pending setup. */
+  totpEnabledAt: timestamp("totp_enabled_at", { withTimezone: true }),
+  /** Encrypted pending secret during enrollment (before first successful code). */
+  totpPendingSecretEnc: text("totp_pending_secret_enc"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

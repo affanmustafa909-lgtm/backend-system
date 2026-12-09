@@ -1,4 +1,13 @@
-import { Inject, Injectable, InternalServerErrorException, Logger, OnModuleInit, UnauthorizedException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  OnModuleInit,
+  UnauthorizedException,
+} from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
@@ -28,6 +37,13 @@ import { DRIZZLE } from "../drizzle/drizzle.tokens";
 import { SecurityService } from "../security/security.service";
 import { PLATFORM_SENTINEL_ORG_ID, type AccessJwtPayload } from "./jwt.types";
 import { membershipLoginColumns, orgLoginColumns } from "./org-login-columns";
+import {
+  buildOtpAuthUrl,
+  decryptSecret,
+  encryptSecret,
+  generateTotpSecret,
+  verifyTotpCode,
+} from "./totp";
 
 @Injectable()
 export class AuthService implements OnModuleInit {
@@ -564,33 +580,20 @@ export class AuthService implements OnModuleInit {
   }
 
   private async loginInner(normalizedEmail: string, password: string) {
-    const row = await this.db
-      .select({
-        id: users.id,
-        email: users.email,
-        passwordHash: users.passwordHash,
-        status: users.status,
-        platformRole: users.platformRole,
-      })
-      .from(users)
-      .where(eq(users.email, normalizedEmail))
-      .limit(1);
+      const userSelect = {
+      id: users.id,
+      email: users.email,
+      passwordHash: users.passwordHash,
+      status: users.status,
+      platformRole: users.platformRole,
+      totpSecretEnc: users.totpSecretEnc,
+      totpEnabledAt: users.totpEnabledAt,
+    };
+    const row = await this.db.select(userSelect).from(users).where(eq(users.email, normalizedEmail)).limit(1);
     // Case-insensitive fallback for older rows stored with mixed case.
     const user =
       row[0] ??
-      (
-        await this.db
-          .select({
-            id: users.id,
-            email: users.email,
-            passwordHash: users.passwordHash,
-            status: users.status,
-            platformRole: users.platformRole,
-          })
-          .from(users)
-          .where(sql`lower(${users.email}) = ${normalizedEmail}`)
-          .limit(1)
-      )[0];
+      (await this.db.select(userSelect).from(users).where(sql`lower(${users.email}) = ${normalizedEmail}`).limit(1))[0];
     if (!user) {
       await this.security.logEvent({
         eventType: "login_failed",
@@ -633,32 +636,22 @@ export class AuthService implements OnModuleInit {
 
     // Platform Super Admin — no org membership required.
     if (user.platformRole === "super_admin") {
-      await this.security.logEvent({
-        eventType: "login_success",
-        userEmail: normalizedEmail,
-        userId: user.id,
-        action: "Login success",
-        detail: "Super Admin session started",
-      });
-
-      try {
-        return await this.issueTokens({
-          userId: user.id,
-          organizationId: PLATFORM_SENTINEL_ORG_ID,
-          permissions: permissionsForPlatformRole("super_admin"),
-          role: "super_admin",
-          branchScope: "all",
-          platformRole: "super_admin",
-          systemType: null,
-          navAllowlist: null,
-        });
-      } catch (err) {
-        console.error("[auth] issueTokens failed:", err instanceof Error ? err.message : String(err));
-        if (err instanceof UnauthorizedException || err instanceof InternalServerErrorException) throw err;
-        throw new InternalServerErrorException(
-          "Login succeeded but session could not be created. Check JWT_ACCESS_SECRET and DB schema (drizzle push).",
+      if (user.totpEnabledAt && user.totpSecretEnc) {
+        const mfaToken = await this.jwt.signAsync(
+          { sub: user.id, purpose: "mfa_pending", email: user.email },
+          { expiresIn: "5m" },
         );
+        await this.security.logEvent({
+          eventType: "login_success",
+          userEmail: normalizedEmail,
+          userId: user.id,
+          action: "MFA challenge",
+          detail: "Super Admin password OK — authenticator code required",
+        });
+        return { mfaRequired: true as const, mfaToken };
       }
+
+      return this.issueSuperAdminTokens(user.id, normalizedEmail);
     }
 
     // Explicit columns only — never table-star selects (schema lag must not break login).
@@ -1027,6 +1020,250 @@ export class AuthService implements OnModuleInit {
       refreshToken,
       expiresIn: accessExpiresIn,
     };
+  }
+
+  private mfaPassphrase(): string {
+    return (
+      this.config.get<string>("MFA_ENCRYPTION_KEY")?.trim() ||
+      this.config.get<string>("JWT_ACCESS_SECRET")?.trim() ||
+      "railway-boot-placeholder-min-32-chars!!"
+    );
+  }
+
+  private async issueSuperAdminTokens(userId: string, email: string) {
+    await this.security.logEvent({
+      eventType: "login_success",
+      userEmail: email,
+      userId,
+      action: "Login success",
+      detail: "Super Admin session started",
+    });
+    try {
+      return await this.issueTokens({
+        userId,
+        organizationId: PLATFORM_SENTINEL_ORG_ID,
+        permissions: permissionsForPlatformRole("super_admin"),
+        role: "super_admin",
+        branchScope: "all",
+        platformRole: "super_admin",
+        systemType: null,
+        navAllowlist: null,
+      });
+    } catch (err) {
+      console.error("[auth] issueTokens failed:", err instanceof Error ? err.message : String(err));
+      if (err instanceof UnauthorizedException || err instanceof InternalServerErrorException) throw err;
+      throw new InternalServerErrorException(
+        "Login succeeded but session could not be created. Check JWT_ACCESS_SECRET and DB schema (drizzle push).",
+      );
+    }
+  }
+
+  async completeMfaLogin(mfaToken: string, code: string) {
+    let payload: { sub?: string; purpose?: string; email?: string };
+    try {
+      payload = await this.jwt.verifyAsync(mfaToken);
+    } catch {
+      throw new UnauthorizedException("Authenticator session expired. Sign in again.");
+    }
+    if (payload.purpose !== "mfa_pending" || !payload.sub) {
+      throw new UnauthorizedException("Invalid authenticator session.");
+    }
+
+    const rows = await this.db
+      .select({
+        id: users.id,
+        email: users.email,
+        platformRole: users.platformRole,
+        status: users.status,
+        totpSecretEnc: users.totpSecretEnc,
+        totpEnabledAt: users.totpEnabledAt,
+      })
+      .from(users)
+      .where(eq(users.id, payload.sub))
+      .limit(1);
+    const user = rows[0];
+    if (!user || user.platformRole !== "super_admin" || !user.totpEnabledAt || !user.totpSecretEnc) {
+      throw new UnauthorizedException("Authenticator is not configured for this account.");
+    }
+    if (user.status === "inactive" || user.status === "suspended" || user.status === "deleted") {
+      throw new UnauthorizedException("Account deactivated. Contact an administrator.");
+    }
+
+    let secret: string;
+    try {
+      secret = decryptSecret(user.totpSecretEnc, this.mfaPassphrase());
+    } catch {
+      throw new InternalServerErrorException("Could not read authenticator secret. Contact support.");
+    }
+    if (!verifyTotpCode(secret, code)) {
+      await this.security.logEvent({
+        eventType: "login_failed",
+        userEmail: user.email,
+        userId: user.id,
+        action: "MFA failed",
+        detail: "Invalid Google Authenticator code",
+      });
+      throw new UnauthorizedException("Invalid authenticator code.");
+    }
+
+    return this.issueSuperAdminTokens(user.id, user.email);
+  }
+
+  async getMfaStatus(user: AccessJwtPayload) {
+    if (user.platformRole !== "super_admin" && user.role !== "super_admin") {
+      throw new ForbiddenException("Only Super Admin can manage authenticator settings.");
+    }
+    const rows = await this.db
+      .select({ totpEnabledAt: users.totpEnabledAt })
+      .from(users)
+      .where(eq(users.id, user.sub))
+      .limit(1);
+    const enabledAt = rows[0]?.totpEnabledAt ?? null;
+    return {
+      enabled: Boolean(enabledAt),
+      enabledAt: enabledAt ? enabledAt.toISOString() : null,
+    };
+  }
+
+  async setupMfa(user: AccessJwtPayload) {
+    if (user.platformRole !== "super_admin" && user.role !== "super_admin") {
+      throw new ForbiddenException("Only Super Admin can manage authenticator settings.");
+    }
+    const rows = await this.db
+      .select({ email: users.email, totpEnabledAt: users.totpEnabledAt })
+      .from(users)
+      .where(eq(users.id, user.sub))
+      .limit(1);
+    const row = rows[0];
+    if (!row) throw new UnauthorizedException("User not found");
+    if (row.totpEnabledAt) {
+      throw new BadRequestException("Authenticator is already enabled. Disable it first to re-enroll.");
+    }
+
+    const secret = generateTotpSecret();
+    const pendingEnc = encryptSecret(secret, this.mfaPassphrase());
+    await this.db
+      .update(users)
+      .set({ totpPendingSecretEnc: pendingEnc })
+      .where(eq(users.id, user.sub));
+
+    return {
+      secret,
+      otpauthUrl: buildOtpAuthUrl({
+        secret,
+        accountName: row.email,
+        issuer: "Zivra Super Admin",
+      }),
+    };
+  }
+
+  async confirmMfa(user: AccessJwtPayload, code: string) {
+    if (user.platformRole !== "super_admin" && user.role !== "super_admin") {
+      throw new ForbiddenException("Only Super Admin can manage authenticator settings.");
+    }
+    const rows = await this.db
+      .select({
+        email: users.email,
+        totpPendingSecretEnc: users.totpPendingSecretEnc,
+        totpEnabledAt: users.totpEnabledAt,
+      })
+      .from(users)
+      .where(eq(users.id, user.sub))
+      .limit(1);
+    const row = rows[0];
+    if (!row?.totpPendingSecretEnc) {
+      throw new BadRequestException("Start authenticator setup first.");
+    }
+    if (row.totpEnabledAt) {
+      throw new BadRequestException("Authenticator is already enabled.");
+    }
+
+    let secret: string;
+    try {
+      secret = decryptSecret(row.totpPendingSecretEnc, this.mfaPassphrase());
+    } catch {
+      throw new InternalServerErrorException("Could not read pending authenticator secret.");
+    }
+    if (!verifyTotpCode(secret, code)) {
+      throw new UnauthorizedException("Invalid authenticator code. Check Google Authenticator and try again.");
+    }
+
+    const enabledAt = new Date();
+    await this.db
+      .update(users)
+      .set({
+        totpSecretEnc: row.totpPendingSecretEnc,
+        totpPendingSecretEnc: null,
+        totpEnabledAt: enabledAt,
+      })
+      .where(eq(users.id, user.sub));
+
+    await this.security.logEvent({
+      eventType: "login_success",
+      userEmail: row.email,
+      userId: user.sub,
+      action: "MFA enabled",
+      detail: "Google Authenticator enabled for Super Admin",
+    });
+
+    return {
+      enabled: true,
+      enabledAt: enabledAt.toISOString(),
+    };
+  }
+
+  async disableMfa(user: AccessJwtPayload, code: string, password: string) {
+    if (user.platformRole !== "super_admin" && user.role !== "super_admin") {
+      throw new ForbiddenException("Only Super Admin can manage authenticator settings.");
+    }
+    const rows = await this.db
+      .select({
+        passwordHash: users.passwordHash,
+        totpSecretEnc: users.totpSecretEnc,
+        totpEnabledAt: users.totpEnabledAt,
+        email: users.email,
+      })
+      .from(users)
+      .where(eq(users.id, user.sub))
+      .limit(1);
+    const row = rows[0];
+    if (!row?.totpEnabledAt || !row.totpSecretEnc) {
+      throw new BadRequestException("Authenticator is not enabled.");
+    }
+
+    const passwordOk = await bcrypt.compare(password, row.passwordHash).catch(() => false);
+    if (!passwordOk) {
+      throw new UnauthorizedException("Invalid password.");
+    }
+
+    let secret: string;
+    try {
+      secret = decryptSecret(row.totpSecretEnc, this.mfaPassphrase());
+    } catch {
+      throw new InternalServerErrorException("Could not read authenticator secret.");
+    }
+    if (!verifyTotpCode(secret, code)) {
+      throw new UnauthorizedException("Invalid authenticator code.");
+    }
+
+    await this.db
+      .update(users)
+      .set({
+        totpSecretEnc: null,
+        totpPendingSecretEnc: null,
+        totpEnabledAt: null,
+      })
+      .where(eq(users.id, user.sub));
+
+    await this.security.logEvent({
+      eventType: "login_success",
+      userEmail: row.email,
+      userId: user.sub,
+      action: "MFA disabled",
+      detail: "Google Authenticator disabled for Super Admin",
+    });
+
+    return { enabled: false, enabledAt: null };
   }
 }
 

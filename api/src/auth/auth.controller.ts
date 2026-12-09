@@ -1,7 +1,26 @@
-import { BadRequestException, Body, Controller, Get, Post, Query } from "@nestjs/common";
-import { acceptInviteSchema, loginRequestSchema, pinLoginRequestSchema, refreshRequestSchema } from "@platform/contracts";
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Post,
+  Query,
+  UseGuards,
+} from "@nestjs/common";
+import {
+  acceptInviteSchema,
+  loginRequestSchema,
+  mfaConfirmRequestSchema,
+  mfaDisableRequestSchema,
+  mfaLoginRequestSchema,
+  pinLoginRequestSchema,
+  refreshRequestSchema,
+} from "@platform/contracts";
 import { AuthService } from "./auth.service";
 import { UsersService } from "../users/users.service";
+import { JwtAuthGuard } from "./jwt-auth.guard";
+import { CurrentUser } from "./current-user.decorator";
+import type { AccessJwtPayload } from "./jwt.types";
 
 @Controller("v1/auth")
 export class AuthController {
@@ -17,6 +36,47 @@ export class AuthController {
       throw new BadRequestException("Invalid email or password format");
     }
     return this.auth.login(parsed.data.email, parsed.data.password);
+  }
+
+  @Post("login/mfa")
+  async loginMfa(@Body() body: unknown) {
+    const parsed = mfaLoginRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException("Invalid authenticator session or code");
+    }
+    return this.auth.completeMfaLogin(parsed.data.mfaToken, parsed.data.code);
+  }
+
+  @Get("mfa/status")
+  @UseGuards(JwtAuthGuard)
+  mfaStatus(@CurrentUser() user: AccessJwtPayload) {
+    return this.auth.getMfaStatus(user);
+  }
+
+  @Post("mfa/setup")
+  @UseGuards(JwtAuthGuard)
+  mfaSetup(@CurrentUser() user: AccessJwtPayload) {
+    return this.auth.setupMfa(user);
+  }
+
+  @Post("mfa/confirm")
+  @UseGuards(JwtAuthGuard)
+  mfaConfirm(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    const parsed = mfaConfirmRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException("Enter the 6-digit authenticator code");
+    }
+    return this.auth.confirmMfa(user, parsed.data.code);
+  }
+
+  @Post("mfa/disable")
+  @UseGuards(JwtAuthGuard)
+  mfaDisable(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    const parsed = mfaDisableRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException("Password and 6-digit authenticator code are required");
+    }
+    return this.auth.disableMfa(user, parsed.data.code, parsed.data.password);
   }
 
   @Post("pin-login")
