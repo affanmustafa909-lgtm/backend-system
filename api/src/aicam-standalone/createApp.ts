@@ -109,6 +109,28 @@ export function createAicamApp(): Router {
   const store = new JsonStore(dataDir);
   const router = Router();
 
+  // Explicit CORS for browser calls from the Vercel embed (and direct Railway testing).
+  router.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+    } else {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+    }
+    res.setHeader("Access-Control-Allow-Methods", "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      req.headers["access-control-request-headers"] || "Authorization, Content-Type, Accept, Origin",
+    );
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   const nowIso = () => new Date().toISOString();
   const publicUser = (u: User) => ({
     id: u.id,
