@@ -124,6 +124,8 @@ export class PlatformService {
         praEnabled: organizations.praEnabled,
         praFakeEnabled: organizations.praFakeEnabled,
         praRealEnabled: organizations.praRealEnabled,
+        aiCameraMonitoringAllowed: organizations.aiCameraMonitoringAllowed,
+        aiCameraMonitoringEnabled: organizations.aiCameraMonitoringEnabled,
         createdBy: organizations.createdBy,
         createdAt: organizations.createdAt,
       })
@@ -257,6 +259,8 @@ export class PlatformService {
         fbrAllowed: input.fbrEnabled ?? false,
         fbrEnabled: false,
         ...this.resolvePraSectionGrantsForWrite(input),
+        aiCameraMonitoringAllowed: input.aiCameraMonitoringAllowed ?? false,
+        aiCameraMonitoringEnabled: false,
         createdBy: actor.sub,
       })
       .returning();
@@ -337,6 +341,14 @@ export class PlatformService {
           praFakeEnabled: Boolean(raw?.praFakeEnabled),
           praRealEnabled: Boolean(raw?.praRealEnabled),
         }),
+        ...(input.aiCameraMonitoringAllowed !== undefined
+          ? {
+              aiCameraMonitoringAllowed: input.aiCameraMonitoringAllowed,
+              ...(input.aiCameraMonitoringAllowed
+                ? {}
+                : { aiCameraMonitoringEnabled: false }),
+            }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(organizations.id, businessId))
@@ -1325,6 +1337,8 @@ export class PlatformService {
       praEnabled?: boolean;
       praFakeEnabled?: boolean;
       praRealEnabled?: boolean;
+      aiCameraMonitoringAllowed?: boolean;
+      aiCameraMonitoringEnabled?: boolean;
       createdBy: string | null;
       createdAt: Date;
     },
@@ -1343,6 +1357,8 @@ export class PlatformService {
       Boolean(row.praRealAllowed) ||
       Boolean(row.praRealEnabled) ||
       (Boolean(row.praEnabled) && !Boolean(row.praFakeEnabled) && !Boolean(row.praFakeAllowed));
+    const aiCameraMonitoringAllowed =
+      Boolean(row.aiCameraMonitoringAllowed) || Boolean(row.aiCameraMonitoringEnabled);
     return {
       id: row.id,
       name: row.name,
@@ -1356,6 +1372,7 @@ export class PlatformService {
       praEnabled: praFakeAllowed || praRealAllowed,
       praFakeEnabled: praFakeAllowed,
       praRealEnabled: praRealAllowed,
+      aiCameraMonitoringAllowed,
       createdBy: row.createdBy,
       createdAt: row.createdAt.toISOString(),
       adminEmail: extras?.adminEmail ?? null,

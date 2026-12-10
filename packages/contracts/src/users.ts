@@ -457,6 +457,11 @@ export const POPS_MODULE_ACCESS: { id: string; label: string; description: strin
   { id: "pops.hr.manage", label: "HR & payroll", description: "Employees, attendance, and payroll" },
   { id: "pops.multi_branch.manage", label: "Multi-branch", description: "Network monitoring, transfers, pricing" },
   { id: "pops.notifications.manage", label: "Notifications", description: "Templates and notification settings" },
+  {
+    id: "pops.ai.manage",
+    label: "AI Camera Monitoring",
+    description: "Configure AI camera monitoring (when unlocked by Super Admin)",
+  },
   { id: "pops.closing.report", label: "Day closing", description: "Z-report and business day close" },
   { id: "pops.pos.void", label: "POS void", description: "Void lines on the register" },
   { id: "pops.pos.discount", label: "POS discount", description: "Apply discounts on the register" },

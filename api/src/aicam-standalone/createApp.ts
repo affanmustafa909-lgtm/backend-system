@@ -1,0 +1,503 @@
+/**
+ * Independent AI Camera Monitoring control-plane API.
+ * Co-hosted on the existing Railway process at `/aicam` — separate JWT, DB file, and auth
+ * from Zivra ERP (POPS). Not an ERP module.
+ */
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import bcrypt from "bcryptjs";
+import { Router, type NextFunction, type Request, type Response } from "express";
+import { z } from "zod";
+import { brandAdapters, listBrandAdapters } from "./adapters/brands";
+import { JsonStore } from "./db";
+import type { Camera, EdgeDevice, Integration, JwtPayload, User } from "./types";
+
+const CAMERA_BRANDS = ["generic", "onvif", "rtsp", "hikvision", "dahua", "axis"] as const;
+const loginSchema = z.object({ email: z.string().email(), password: z.string().min(6) });
+const registerOrgSchema = z.object({
+  organizationName: z.string().min(2).max(200),
+  countryCode: z.string().min(2).max(8).default("PK"),
+  adminName: z.string().min(1).max(120),
+  adminEmail: z.string().email(),
+  adminPassword: z.string().min(8).max(128),
+  branchName: z.string().min(1).max(120).default("Main"),
+});
+const cameraInputSchema = z.object({
+  branchId: z.string().uuid(),
+  name: z.string().min(1).max(120),
+  brand: z.enum(CAMERA_BRANDS).default("generic"),
+  protocol: z.enum(["onvif", "rtsp", "vendor_api", "manual"]).default("rtsp"),
+  streamUrl: z.string().max(2000).optional().nullable(),
+  host: z.string().max(255).optional().nullable(),
+  port: z.number().int().min(1).max(65535).optional().nullable(),
+  username: z.string().max(120).optional().nullable(),
+  password: z.string().max(120).optional().nullable(),
+  enabled: z.boolean().default(true),
+  tags: z.array(z.string()).default([]),
+  metadata: z.record(z.unknown()).default({}),
+});
+const deviceInputSchema = z.object({
+  branchId: z.string().uuid(),
+  name: z.string().min(1).max(120),
+  hostname: z.string().max(255).optional().nullable(),
+  localIp: z.string().max(64).optional().nullable(),
+  version: z.string().max(64).optional().nullable(),
+  capabilities: z.array(z.string()).default(["inference", "rtsp"]),
+});
+const integrationInputSchema = z.object({
+  name: z.string().min(1).max(120),
+  kind: z.enum(["zivra", "rest_erp", "webhook", "custom"]).default("zivra"),
+  baseUrl: z.string().url().optional().nullable(),
+  webhookUrl: z.string().url().optional().nullable(),
+  enabled: z.boolean().default(true),
+  config: z.record(z.unknown()).default({}),
+});
+const integrationEventSchema = z.object({
+  type: z.string().min(1).max(120),
+  tableRef: z.string().max(64).optional().nullable(),
+  cameraId: z.string().uuid().optional().nullable(),
+  branchCode: z.string().max(64).optional().nullable(),
+  payload: z.record(z.unknown()).default({}),
+  occurredAt: z.string().datetime().optional(),
+});
+
+type AuthedRequest = Request & { user?: JwtPayload; integration?: Integration };
+
+function b64url(input: string | Buffer): string {
+  return Buffer.from(input)
+    .toString("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+}
+
+function signAccessToken(user: User, secret: string): string {
+  const payload: JwtPayload & { exp: number } = {
+    sub: user.id,
+    organizationId: user.organizationId,
+    email: user.email,
+    role: user.role,
+    name: user.name,
+    exp: Date.now() + 12 * 60 * 60 * 1000,
+  };
+  const body = b64url(JSON.stringify(payload));
+  const sig = b64url(createHmac("sha256", secret).update(body).digest());
+  return `${body}.${sig}`;
+}
+
+function verifyAccessToken(token: string, secret: string): JwtPayload {
+  const [body, sig] = token.split(".");
+  if (!body || !sig) throw new Error("bad token");
+  const expect = b64url(createHmac("sha256", secret).update(body).digest());
+  if (expect !== sig) throw new Error("bad signature");
+  const padded = body.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = padded.length % 4 === 0 ? "" : "=".repeat(4 - (padded.length % 4));
+  const json = JSON.parse(Buffer.from(padded + pad, "base64").toString("utf8")) as JwtPayload & {
+    exp: number;
+  };
+  if (json.exp < Date.now()) throw new Error("expired");
+  return json;
+}
+
+export function createAicamApp(): Router {
+  const secret = process.env.AICAM_JWT_SECRET?.trim() || process.env.JWT_ACCESS_SECRET?.trim() || "aicam-dev-secret";
+  const dataDir = resolve(process.env.AICAM_DATA_DIR ?? resolve(process.cwd(), "data", "aicam"));
+  const store = new JsonStore(dataDir);
+  const router = Router();
+
+  const nowIso = () => new Date().toISOString();
+  const publicUser = (u: User) => ({
+    id: u.id,
+    organizationId: u.organizationId,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    branchScope: u.branchScope,
+    active: u.active,
+    createdAt: u.createdAt,
+  });
+  const publicCamera = (c: Camera) => {
+    const { passwordEnc: _p, ...rest } = c;
+    return { ...rest, hasPassword: Boolean(_p) };
+  };
+  const canManage = (role: User["role"]) => role === "owner" || role === "admin";
+  const canOperate = (role: User["role"]) => canManage(role) || role === "operator";
+  const hashApiKey = (raw: string) => createHash("sha256").update(raw).digest("hex");
+  const generateApiKey = () => {
+    const raw = `aicam_${randomBytes(24).toString("hex")}`;
+    return { raw, hash: hashApiKey(raw), prefix: raw.slice(0, 14) };
+  };
+  const obfuscateSecret = (plain: string) => Buffer.from(plain, "utf8").toString("base64");
+
+  function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+    const header = req.headers.authorization ?? "";
+    const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+    if (!token) return res.status(401).json({ message: "Missing bearer token" });
+    try {
+      req.user = verifyAccessToken(token, secret);
+      next();
+    } catch {
+      return res.status(401).json({ message: "Invalid or expired token" });
+    }
+  }
+
+  function requireApiKey(req: AuthedRequest, res: Response, next: NextFunction) {
+    const header = req.headers.authorization ?? "";
+    const raw = header.startsWith("Bearer ") ? header.slice(7) : "";
+    if (!raw.startsWith("aicam_")) {
+      return res.status(401).json({ message: "Integration API key required" });
+    }
+    const integration = store.snapshot.integrations.find(
+      (i) => i.apiKeyHash === hashApiKey(raw) && i.enabled,
+    );
+    if (!integration) return res.status(401).json({ message: "Invalid API key" });
+    req.integration = integration;
+    next();
+  }
+
+  function requireRole(check: (role: User["role"]) => boolean) {
+    return (req: AuthedRequest, res: Response, next: NextFunction) => {
+      if (!req.user || !check(req.user.role)) {
+        return res.status(403).json({ message: "Insufficient permissions" });
+      }
+      next();
+    };
+  }
+
+  router.get("/health", (_req, res) => {
+    res.json({ ok: true, service: "ai-camera-monitoring-api", mount: "/aicam", time: nowIso() });
+  });
+
+  router.get("/v1/meta/brands", (_req, res) => {
+    res.json({ brands: listBrandAdapters() });
+  });
+
+  router.post("/v1/auth/register", async (req, res) => {
+    const parsed = registerOrgSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
+    const input = parsed.data;
+    const email = input.adminEmail.trim().toLowerCase();
+    if (store.snapshot.users.some((u) => u.email === email)) {
+      return res.status(409).json({ message: "Email already registered" });
+    }
+    const orgId = randomUUID();
+    const branchId = randomUUID();
+    const userId = randomUUID();
+    const createdAt = nowIso();
+    const passwordHash = await bcrypt.hash(input.adminPassword, 10);
+    store.update((db) => {
+      db.organizations.push({
+        id: orgId,
+        name: input.organizationName.trim(),
+        countryCode: input.countryCode.toUpperCase(),
+        createdAt,
+      });
+      db.branches.push({
+        id: branchId,
+        organizationId: orgId,
+        code: "MAIN",
+        name: input.branchName.trim(),
+        createdAt,
+      });
+      db.users.push({
+        id: userId,
+        organizationId: orgId,
+        name: input.adminName.trim(),
+        email,
+        passwordHash,
+        role: "owner",
+        branchScope: "all",
+        active: true,
+        createdAt,
+      });
+    });
+    const user = store.snapshot.users.find((u) => u.id === userId)!;
+    res.status(201).json({
+      accessToken: signAccessToken(user, secret),
+      user: publicUser(user),
+      organization: store.snapshot.organizations.find((o) => o.id === orgId),
+      branches: store.snapshot.branches.filter((b) => b.organizationId === orgId),
+    });
+  });
+
+  router.post("/v1/auth/login", async (req, res) => {
+    const parsed = loginSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Invalid credentials payload" });
+    const email = parsed.data.email.trim().toLowerCase();
+    const user = store.snapshot.users.find((u) => u.email === email && u.active);
+    if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
+      return res.status(401).json({ message: "Invalid email or password" });
+    }
+    res.json({
+      accessToken: signAccessToken(user, secret),
+      user: publicUser(user),
+      organization: store.snapshot.organizations.find((o) => o.id === user.organizationId),
+      branches: store.snapshot.branches.filter((b) => b.organizationId === user.organizationId),
+    });
+  });
+
+  router.get("/v1/auth/me", requireAuth, (req: AuthedRequest, res) => {
+    const user = store.snapshot.users.find((u) => u.id === req.user!.sub);
+    if (!user) return res.status(401).json({ message: "User not found" });
+    res.json({
+      user: publicUser(user),
+      organization: store.snapshot.organizations.find((o) => o.id === user.organizationId),
+      branches: store.snapshot.branches.filter((b) => b.organizationId === user.organizationId),
+    });
+  });
+
+  router.get("/v1/dashboard", requireAuth, (req: AuthedRequest, res) => {
+    const orgId = req.user!.organizationId;
+    const cameras = store.snapshot.cameras.filter((c) => c.organizationId === orgId);
+    const devices = store.snapshot.devices.filter((d) => d.organizationId === orgId);
+    const integrations = store.snapshot.integrations.filter((i) => i.organizationId === orgId);
+    const events = store.snapshot.events
+      .filter((e) => e.organizationId === orgId)
+      .slice(-20)
+      .reverse();
+    res.json({
+      stats: {
+        cameras: cameras.length,
+        camerasOnline: cameras.filter((c) => c.status === "online").length,
+        devices: devices.length,
+        devicesOnline: devices.filter((d) => d.status === "online").length,
+        integrations: integrations.filter((i) => i.enabled).length,
+        events24h: store.snapshot.events.filter(
+          (e) =>
+            e.organizationId === orgId &&
+            Date.now() - new Date(e.createdAt).getTime() < 86_400_000,
+        ).length,
+      },
+      recentEvents: events,
+      brands: listBrandAdapters(),
+    });
+  });
+
+  router.get("/v1/branches", requireAuth, (req: AuthedRequest, res) => {
+    res.json({
+      branches: store.snapshot.branches.filter((b) => b.organizationId === req.user!.organizationId),
+    });
+  });
+
+  router.get("/v1/cameras", requireAuth, (req: AuthedRequest, res) => {
+    const orgId = req.user!.organizationId;
+    const branchId = typeof req.query.branchId === "string" ? req.query.branchId : null;
+    let cameras = store.snapshot.cameras.filter((c) => c.organizationId === orgId);
+    if (branchId) cameras = cameras.filter((c) => c.branchId === branchId);
+    res.json({ cameras: cameras.map(publicCamera) });
+  });
+
+  router.post("/v1/cameras", requireAuth, requireRole(canOperate), async (req: AuthedRequest, res) => {
+    const parsed = cameraInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
+    const orgId = req.user!.organizationId;
+    const branch = store.snapshot.branches.find(
+      (b) => b.id === parsed.data.branchId && b.organizationId === orgId,
+    );
+    if (!branch) return res.status(400).json({ message: "Invalid branchId" });
+    const adapter = brandAdapters[parsed.data.brand];
+    const probe = await adapter.probe({
+      host: parsed.data.host,
+      port: parsed.data.port,
+      streamUrl: parsed.data.streamUrl,
+    });
+    const camera: Camera = {
+      id: randomUUID(),
+      organizationId: orgId,
+      branchId: branch.id,
+      name: parsed.data.name,
+      brand: parsed.data.brand,
+      protocol: parsed.data.protocol,
+      streamUrl: parsed.data.streamUrl ?? null,
+      host: parsed.data.host ?? null,
+      port: parsed.data.port ?? null,
+      username: parsed.data.username ?? null,
+      passwordEnc: parsed.data.password ? obfuscateSecret(parsed.data.password) : null,
+      enabled: parsed.data.enabled,
+      status: probe.ok ? "online" : "unknown",
+      tags: parsed.data.tags,
+      metadata: { ...parsed.data.metadata, lastProbe: probe },
+      lastSeenAt: probe.ok ? nowIso() : null,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+    store.update((db) => {
+      db.cameras.push(camera);
+    });
+    res.status(201).json({ camera: publicCamera(camera), probe });
+  });
+
+  router.patch("/v1/cameras/:id", requireAuth, requireRole(canOperate), (req: AuthedRequest, res) => {
+    const orgId = req.user!.organizationId;
+    const camera = store.snapshot.cameras.find(
+      (c) => c.id === req.params.id && c.organizationId === orgId,
+    );
+    if (!camera) return res.status(404).json({ message: "Camera not found" });
+    const patch = req.body ?? {};
+    store.update((db) => {
+      const row = db.cameras.find((c) => c.id === camera.id)!;
+      if (typeof patch.name === "string") row.name = patch.name;
+      if (typeof patch.enabled === "boolean") row.enabled = patch.enabled;
+      if (typeof patch.streamUrl === "string" || patch.streamUrl === null) row.streamUrl = patch.streamUrl;
+      if (typeof patch.host === "string" || patch.host === null) row.host = patch.host;
+      if (typeof patch.status === "string") row.status = patch.status;
+      if (typeof patch.password === "string") row.passwordEnc = obfuscateSecret(patch.password);
+      row.updatedAt = nowIso();
+    });
+    res.json({ camera: publicCamera(store.snapshot.cameras.find((c) => c.id === camera.id)!) });
+  });
+
+  router.delete("/v1/cameras/:id", requireAuth, requireRole(canManage), (req: AuthedRequest, res) => {
+    const orgId = req.user!.organizationId;
+    store.update((db) => {
+      db.cameras = db.cameras.filter((c) => !(c.id === req.params.id && c.organizationId === orgId));
+    });
+    res.status(204).end();
+  });
+
+  router.get("/v1/devices", requireAuth, (req: AuthedRequest, res) => {
+    res.json({
+      devices: store.snapshot.devices.filter((d) => d.organizationId === req.user!.organizationId),
+    });
+  });
+
+  router.post("/v1/devices", requireAuth, requireRole(canManage), (req: AuthedRequest, res) => {
+    const parsed = deviceInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
+    const orgId = req.user!.organizationId;
+    const branch = store.snapshot.branches.find(
+      (b) => b.id === parsed.data.branchId && b.organizationId === orgId,
+    );
+    if (!branch) return res.status(400).json({ message: "Invalid branchId" });
+    const device: EdgeDevice = {
+      id: randomUUID(),
+      organizationId: orgId,
+      branchId: branch.id,
+      deviceKey: `edge_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+      name: parsed.data.name,
+      hostname: parsed.data.hostname ?? null,
+      localIp: parsed.data.localIp ?? null,
+      version: parsed.data.version ?? null,
+      status: "pairing",
+      capabilities: parsed.data.capabilities,
+      lastHeartbeatAt: null,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+    store.update((db) => {
+      db.devices.push(device);
+    });
+    res.status(201).json({ device });
+  });
+
+  router.post("/v1/devices/:deviceKey/heartbeat", (req, res) => {
+    const device = store.snapshot.devices.find((d) => d.deviceKey === req.params.deviceKey);
+    if (!device) return res.status(404).json({ message: "Unknown device" });
+    const status =
+      req.body?.status === "degraded" || req.body?.status === "offline" ? req.body.status : "online";
+    store.update((db) => {
+      const row = db.devices.find((d) => d.id === device.id)!;
+      row.status = status;
+      row.lastHeartbeatAt = nowIso();
+      row.updatedAt = nowIso();
+      if (typeof req.body?.localIp === "string") row.localIp = req.body.localIp;
+      if (typeof req.body?.version === "string") row.version = req.body.version;
+    });
+    res.json({ ok: true, device: store.snapshot.devices.find((d) => d.id === device.id) });
+  });
+
+  router.get("/v1/integrations", requireAuth, (req: AuthedRequest, res) => {
+    res.json({
+      integrations: store.snapshot.integrations
+        .filter((i) => i.organizationId === req.user!.organizationId)
+        .map(({ apiKeyHash: _h, ...rest }) => rest),
+    });
+  });
+
+  router.post("/v1/integrations", requireAuth, requireRole(canManage), (req: AuthedRequest, res) => {
+    const parsed = integrationInputSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
+    const key = generateApiKey();
+    const integration: Integration = {
+      id: randomUUID(),
+      organizationId: req.user!.organizationId,
+      name: parsed.data.name,
+      kind: parsed.data.kind,
+      apiKeyHash: key.hash,
+      apiKeyPrefix: key.prefix,
+      baseUrl: parsed.data.baseUrl ?? null,
+      webhookUrl: parsed.data.webhookUrl ?? null,
+      enabled: parsed.data.enabled,
+      config: parsed.data.config,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+    store.update((db) => {
+      db.integrations.push(integration);
+    });
+    const { apiKeyHash: _h, ...safe } = integration;
+    res.status(201).json({
+      integration: safe,
+      apiKey: key.raw,
+      note: "Store this API key now — it will not be shown again.",
+    });
+  });
+
+  router.get("/v1/integrations/floor-summary", requireApiKey, (req: AuthedRequest, res) => {
+    const orgId = req.integration!.organizationId;
+    const cameras = store.snapshot.cameras.filter((c) => c.organizationId === orgId);
+    const devices = store.snapshot.devices.filter((d) => d.organizationId === orgId);
+    res.json({
+      organizationId: orgId,
+      cameras: cameras.map((c) => ({
+        id: c.id,
+        name: c.name,
+        brand: c.brand,
+        enabled: c.enabled,
+        status: c.status,
+        branchId: c.branchId,
+      })),
+      devices: devices.map((d) => ({
+        id: d.id,
+        name: d.name,
+        status: d.status,
+        branchId: d.branchId,
+        lastHeartbeatAt: d.lastHeartbeatAt,
+      })),
+      generatedAt: nowIso(),
+    });
+  });
+
+  router.post("/v1/integrations/events", requireApiKey, (req: AuthedRequest, res) => {
+    const parsed = integrationEventSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
+    const event = {
+      id: randomUUID(),
+      organizationId: req.integration!.organizationId,
+      integrationId: req.integration!.id,
+      type: parsed.data.type,
+      tableRef: parsed.data.tableRef ?? null,
+      cameraId: parsed.data.cameraId ?? null,
+      branchCode: parsed.data.branchCode ?? null,
+      payload: parsed.data.payload,
+      occurredAt: parsed.data.occurredAt ?? nowIso(),
+      createdAt: nowIso(),
+    };
+    store.update((db) => {
+      db.events.push(event);
+      if (db.events.length > 5000) db.events = db.events.slice(-4000);
+    });
+    res.status(201).json({ event });
+  });
+
+  router.get("/v1/events", requireAuth, (req: AuthedRequest, res) => {
+    res.json({
+      events: store.snapshot.events
+        .filter((e) => e.organizationId === req.user!.organizationId)
+        .slice(-100)
+        .reverse(),
+    });
+  });
+
+  return router;
+}

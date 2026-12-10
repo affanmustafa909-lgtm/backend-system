@@ -47,6 +47,10 @@ export const organizations = pgTable("organizations", {
   publicMenuEnabled: boolean("public_menu_enabled").notNull().default(true),
   /** When false, customer menu hides restaurant name / brand hero. */
   publicMenuShowBranding: boolean("public_menu_show_branding").notNull().default(true),
+  /** Super Admin: unlock AI Camera Monitoring for this business. */
+  aiCameraMonitoringAllowed: boolean("ai_camera_monitoring_allowed").notNull().default(false),
+  /** Org Admin Active: AI Camera Monitoring on/off (org-wide, all branches). */
+  aiCameraMonitoringEnabled: boolean("ai_camera_monitoring_enabled").notNull().default(false),
   createdBy: uuid("created_by"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

@@ -6,6 +6,7 @@ import { ExpressAdapter, NestExpressApplication } from "@nestjs/platform-express
 import compression from "compression";
 import express from "express";
 import { AppModule } from "./app.module";
+import { createAicamApp } from "./aicam-standalone/createApp";
 import { ZodExceptionFilter } from "./common/zod-exception.filter";
 import { createRequestConcurrencyMiddleware } from "./load/requestConcurrency";
 
@@ -25,6 +26,7 @@ function hostedWebCorsPatterns(): RegExp[] {
   return [
     /^https:\/\/taqreeb-web(?:-[a-z0-9-]+)?\.vercel\.app$/i,
     /^https:\/\/mobizone-web(?:-[a-z0-9-]+)?\.vercel\.app$/i,
+    /^https:\/\/universal-web(?:-[a-z0-9-]+)?\.vercel\.app$/i,
   ];
 }
 
@@ -138,12 +140,17 @@ async function bootstrap(): Promise<void> {
     });
   });
 
+  // Independent AI Camera product API (separate auth/DB) — available before Nest is ready.
+  expressApp.use("/aicam", express.json({ limit: "1mb" }), createAicamApp());
+  console.log("[api] AI Camera Monitoring API mounted at /aicam");
+
   // While Nest is still loading, answer other routes with a clear 503 (same Express
   // process — never the old internal :3999 proxy that masked Nest crashes).
   expressApp.use((req, res, next) => {
     if (nestReady) return next();
     const path = req.path || "";
     if (path === "/health" || path.startsWith("/health/")) return next();
+    if (path === "/aicam" || path.startsWith("/aicam/")) return next();
     res.status(503).json({
       status: "starting",
       nest: false,

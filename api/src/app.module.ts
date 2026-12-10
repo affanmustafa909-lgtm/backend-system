@@ -32,6 +32,7 @@ import { PlatformModule } from "./platform/platform.module";
 import { PlatformMediaModule } from "./platform-media/platform-media.module";
 import { OrgAlertsModule } from "./org-alerts/org-alerts.module";
 import { TaxAuthorityModule } from "./tax-authority/tax-authority.module";
+import { AiCameraModule } from "./ai-camera/ai-camera.module";
 import { PrintingModule } from "./printing/printing.module";
 import { ReportsModule } from "./reports/reports.module";
 
@@ -80,6 +81,7 @@ import { ReportsModule } from "./reports/reports.module";
     EmbroideryModule,
     TaqreebModule,
     TaxAuthorityModule,
+    AiCameraModule,
     PrintingModule,
     ReportsModule,
     GoogleDriveModule,
