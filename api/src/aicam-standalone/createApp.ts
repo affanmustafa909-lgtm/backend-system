@@ -538,8 +538,8 @@ export function createAicamApp(): Router {
         playUrl,
         sourceUrl: camera.streamUrl,
         note: usesDemo
-          ? "Browsers cannot play RTSP directly. Showing a demo live feed with AI points until an edge HLS/WebRTC bridge is connected. Set Preview URL (HLS/MP4/MJPEG) for real browser video."
-          : "Playing browser-compatible stream with live AI detection overlays.",
+          ? "RTSP cannot play in the browser — demo dining feed with stable table/person AI points. Upload a temp video or set Preview URL for your own clip."
+          : "Browser preview with stable dining AI points (people + table occupancy).",
       },
       aiPoints,
       generatedAt: nowIso(),
