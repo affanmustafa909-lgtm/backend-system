@@ -81,9 +81,9 @@ export function classifyStream(streamUrl: string | null | undefined): {
   return { mode: "none", playUrl: null };
 }
 
-/** Public demo MP4 used when RTSP cannot play in-browser (until edge HLS/WebRTC bridge). */
+/** Public live HLS used when RTSP cannot play in-browser (until edge HLS/WebRTC bridge). */
 export const DEMO_BROWSER_FEED =
-  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
+  "https://skynewsau-live.akamaized.net/hls/live/2002689/skynewsau-extra1/master.m3u8";
 
 function hash(input: string): number {
   let h = 2166136261;
