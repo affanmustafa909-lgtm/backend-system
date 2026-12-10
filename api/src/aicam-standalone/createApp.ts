@@ -1,7 +1,7 @@
 /**
- * Independent AI Camera Monitoring control-plane API.
- * Co-hosted on the existing Railway process at `/aicam` — separate JWT, DB file, and auth
- * from Zivra ERP (POPS). Not an ERP module.
+ * AI Camera Monitoring control-plane API.
+ * Co-hosted on the same backend-system process at `/aicam`.
+ * Separate JWT + JSON DB from ERP Nest modules; frontend is Universal `apps/ai-camera-web`.
  */
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
