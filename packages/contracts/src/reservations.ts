@@ -12,6 +12,14 @@ export const reservationStatusSchema = z.enum([
   "no_show",
 ]);
 
+/** Dish line guests pick while requesting a reservation (pre-order intent). */
+export const reservationDishLineSchema = z.object({
+  menuItemId: z.string().uuid().optional(),
+  label: z.string().min(1).max(120),
+  qty: z.number().int().positive().max(50),
+  unitPrice: z.number().int().nonnegative(),
+});
+
 export const publicReservationInfoSchema = z.object({
   restaurantName: z.string(),
   branchName: z.string(),
@@ -21,6 +29,8 @@ export const publicReservationInfoSchema = z.object({
   path: z.string().min(1),
   maxGuests: z.number().int().positive().max(200).optional().default(20),
   defaultDurationMinutes: z.number().int().min(30).max(300).optional().default(90),
+  /** House menu token so guests can browse/select dishes on `/r/…`. */
+  menuToken: z.string().min(1).optional(),
 });
 
 export const publicCreateReservationSchema = z.object({
@@ -28,9 +38,11 @@ export const publicCreateReservationSchema = z.object({
   guestName: z.string().min(1).max(80),
   guestPhone: z.string().min(5).max(30),
   guestCount: z.number().int().min(1).max(40),
-  preferredAt: z.string().datetime(),
+  preferredAt: z.string().min(1),
   durationMinutes: z.number().int().min(30).max(300).optional().default(90),
   partyNotes: z.string().max(400).optional(),
+  /** Optional pre-selected dishes (still pending until staff confirm). */
+  lines: z.array(reservationDishLineSchema).max(40).optional().default([]),
 });
 
 export const publicCreateReservationResponseSchema = z.object({
@@ -39,6 +51,7 @@ export const publicCreateReservationResponseSchema = z.object({
   preferredAt: z.string(),
   guestCount: z.number().int().positive(),
   message: z.string(),
+  lines: z.array(reservationDishLineSchema).optional().default([]),
 });
 
 /** Guest-visible reservation status (no staff fields). */
@@ -53,6 +66,7 @@ export const publicReservationStatusSchema = z.object({
   endsAt: z.string(),
   partyNotes: z.string().nullable().optional(),
   tableNumber: z.string().nullable().optional(),
+  lines: z.array(reservationDishLineSchema).optional().default([]),
   message: z.string().optional(),
 });
 
@@ -70,6 +84,7 @@ export const staffReservationSchema = z.object({
   tableId: z.string().uuid().nullable(),
   tableNumber: z.string().nullable(),
   partyNotes: z.string().nullable(),
+  lines: z.array(reservationDishLineSchema).optional().default([]),
   staffNotes: z.string().nullable(),
   contactedAt: z.string().nullable(),
   confirmedAt: z.string().nullable(),
@@ -87,7 +102,7 @@ export const staffReservationSchema = z.object({
 export const updateStaffReservationSchema = z.object({
   status: reservationStatusSchema.optional(),
   tableId: z.string().uuid().nullable().optional(),
-  preferredAt: z.string().datetime().optional(),
+  preferredAt: z.string().optional(),
   durationMinutes: z.number().int().min(30).max(300).optional(),
   staffNotes: z.string().max(2000).nullable().optional(),
   seatAndOpenOrder: z.boolean().optional(),
@@ -96,8 +111,8 @@ export const updateStaffReservationSchema = z.object({
 export const listReservationsQuerySchema = z.object({
   branchCode: z.string().min(1).optional(),
   status: reservationStatusSchema.optional(),
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
+  from: z.string().optional(),
+  to: z.string().optional(),
 });
 
 export const restaurantReservationQrSchema = z.object({
@@ -136,6 +151,7 @@ export const updateGuestSecuritySettingsSchema = z.object({
 });
 
 export type ReservationStatus = z.infer<typeof reservationStatusSchema>;
+export type ReservationDishLine = z.infer<typeof reservationDishLineSchema>;
 export type PublicReservationInfo = z.infer<typeof publicReservationInfoSchema>;
 export type PublicCreateReservation = z.infer<typeof publicCreateReservationSchema>;
 export type PublicCreateReservationResponse = z.infer<typeof publicCreateReservationResponseSchema>;

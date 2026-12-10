@@ -124,6 +124,8 @@ export const popsTableReservations = pgTable("pops_table_reservations", {
   tableId: uuid("table_id").references(() => popsTables.id, { onDelete: "set null" }),
   tableNumber: text("table_number"),
   partyNotes: text("party_notes"),
+  /** Guest-selected dishes as JSON array of { menuItemId?, label, qty, unitPrice }. */
+  preorderLinesJson: text("preorder_lines_json"),
   staffNotes: text("staff_notes"),
   contactedAt: timestamp("contacted_at", { withTimezone: true }),
   confirmedAt: timestamp("confirmed_at", { withTimezone: true }),

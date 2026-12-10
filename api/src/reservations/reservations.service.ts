@@ -15,13 +15,14 @@ import type {
   PublicCreateReservationResponse,
   PublicReservationInfo,
   PublicReservationStatus,
+  ReservationDishLine,
   ReservationStatus,
   RestaurantReservationQr,
   StaffReservation,
   UpdateGuestSecuritySettings,
   UpdateStaffReservation,
 } from "@platform/contracts";
-import { isRestaurantFamilySystemType } from "@platform/contracts";
+import { isRestaurantFamilySystemType, reservationDishLineSchema } from "@platform/contracts";
 import {
   organizations,
   popsBranches,
@@ -34,6 +35,31 @@ import { DRIZZLE } from "../drizzle/drizzle.tokens";
 import { hashGuestOrderPin, localDateYmd } from "../guest/guest-security";
 import { KitchenService } from "../kitchen/kitchen.service";
 import { dineInTableLabel } from "../tables/table-booking";
+
+function parsePreorderLines(raw: string | null | undefined): ReservationDishLine[] {
+  if (!raw?.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((row) => reservationDishLineSchema.safeParse(row))
+      .filter((r): r is { success: true; data: ReservationDishLine } => r.success)
+      .map((r) => r.data)
+      .slice(0, 40);
+  } catch {
+    return [];
+  }
+}
+
+function serializePreorderLines(lines: ReservationDishLine[] | undefined): string | null {
+  if (!lines?.length) return null;
+  const cleaned = lines
+    .map((row) => reservationDishLineSchema.safeParse(row))
+    .filter((r): r is { success: true; data: ReservationDishLine } => r.success)
+    .map((r) => r.data)
+    .slice(0, 40);
+  return cleaned.length ? JSON.stringify(cleaned) : null;
+}
 
 const ACTIVE_HOLD_STATUSES: ReservationStatus[] = [
   "confirmed",
@@ -195,6 +221,8 @@ export class ReservationsService {
 
   async getPublicInfo(reservationToken: string): Promise<PublicReservationInfo> {
     const ctx = await this.resolvePublicReservationContext(reservationToken);
+    const menuToken =
+      ctx.menuToken || (await this.ensurePublicMenuSlug(ctx.org.id));
     return {
       reservationToken: ctx.slug,
       restaurantName: ctx.org.name,
@@ -204,6 +232,7 @@ export class ReservationsService {
       path: `/r/${ctx.slug}`,
       maxGuests: 20,
       defaultDurationMinutes: 90,
+      menuToken: menuToken || undefined,
     };
   }
 
@@ -221,6 +250,11 @@ export class ReservationsService {
     const durationMinutes = input.durationMinutes ?? 90;
     const endsAt = new Date(preferredAt.getTime() + durationMinutes * 60_000);
     const reference = newReservationRef();
+    const lines = (input.lines ?? [])
+      .map((row) => reservationDishLineSchema.safeParse(row))
+      .filter((r): r is { success: true; data: ReservationDishLine } => r.success)
+      .map((r) => r.data)
+      .slice(0, 40);
 
     // Public submissions are ALWAYS pending — never auto-confirm or assign tables.
     await this.db.insert(popsTableReservations).values({
@@ -235,6 +269,7 @@ export class ReservationsService {
       durationMinutes,
       endsAt,
       partyNotes: input.partyNotes?.trim() || null,
+      preorderLinesJson: serializePreorderLines(lines),
       tableId: null,
       tableNumber: null,
     });
@@ -244,6 +279,7 @@ export class ReservationsService {
       status: "pending",
       preferredAt: preferredAt.toISOString(),
       guestCount: input.guestCount,
+      lines,
       message:
         "Request submitted. The restaurant will call you to confirm availability and assign a table. This is not a confirmed booking yet.",
     };
@@ -277,6 +313,7 @@ export class ReservationsService {
       endsAt: row.endsAt.toISOString(),
       partyNotes: row.partyNotes,
       tableNumber: row.tableNumber,
+      lines: parsePreorderLines(row.preorderLinesJson),
       message: STATUS_MESSAGES[status],
     };
   }
@@ -427,18 +464,28 @@ export class ReservationsService {
         const orderRef = `G-R${randomBytes(4).toString("hex").toUpperCase()}`;
         const stationLabel = dineInTableLabel(tableNumber);
         const notes = `[Guest QR] [Dine-in] Reservation ${existing.reference} · ${existing.guestName}`;
+        const preorder = parsePreorderLines(existing.preorderLinesJson);
+        const orderLines =
+          preorder.length > 0
+            ? preorder.map((l) => ({
+                label: l.label,
+                qty: l.qty,
+                unitPrice: l.unitPrice,
+                menuItemId: l.menuItemId,
+              }))
+            : [
+                {
+                  label: `Reservation party (${existing.guestCount})`,
+                  qty: 1,
+                  unitPrice: 0,
+                },
+              ];
         // Reuse Kitchen + Billing — no separate order pipeline.
         await this.kitchen.createTicket(organizationId, {
           branchCode: branch.code,
           orderRef,
           stationLabel,
-          lines: [
-            {
-              label: `Reservation party (${existing.guestCount})`,
-              qty: 1,
-              unitPrice: 0,
-            },
-          ],
+          lines: orderLines,
           notes,
           priority: "normal",
         });
@@ -446,13 +493,7 @@ export class ReservationsService {
           branchCode: branch.code,
           orderRef,
           tableLabel: stationLabel,
-          lines: [
-            {
-              label: `Reservation party (${existing.guestCount})`,
-              qty: 1,
-              unitPrice: 0,
-            },
-          ],
+          lines: orderLines,
           notes,
           status: "held",
         });
@@ -525,6 +566,7 @@ export class ReservationsService {
       tableId: row.tableId,
       tableNumber: row.tableNumber,
       partyNotes: row.partyNotes,
+      lines: parsePreorderLines(row.preorderLinesJson),
       staffNotes: row.staffNotes,
       contactedAt: row.contactedAt?.toISOString() ?? null,
       confirmedAt: row.confirmedAt?.toISOString() ?? null,
@@ -558,6 +600,7 @@ export class ReservationsService {
         systemType: organizations.systemType,
         publicReservationSlug: organizations.publicReservationSlug,
         publicReservationEnabled: organizations.publicReservationEnabled,
+        publicMenuSlug: organizations.publicMenuSlug,
       })
       .from(organizations)
       .where(eq(organizations.publicReservationSlug, trimmed))
@@ -573,7 +616,8 @@ export class ReservationsService {
     }
     const slug = org.publicReservationSlug ?? trimmed;
     const branch = await this.resolveBranch(org.id);
-    return { org, slug, branch };
+    const menuToken = org.publicMenuSlug?.trim() || "";
+    return { org, slug, branch, menuToken };
   }
 
   private async ensurePublicReservationSlug(organizationId: string): Promise<string> {
@@ -587,6 +631,21 @@ export class ReservationsService {
     await this.db
       .update(organizations)
       .set({ publicReservationSlug: slug, updatedAt: new Date() })
+      .where(eq(organizations.id, organizationId));
+    return slug;
+  }
+
+  private async ensurePublicMenuSlug(organizationId: string): Promise<string> {
+    const [row] = await this.db
+      .select({ publicMenuSlug: organizations.publicMenuSlug })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1);
+    if (row?.publicMenuSlug?.trim()) return row.publicMenuSlug.trim();
+    const slug = newReservationSlug();
+    await this.db
+      .update(organizations)
+      .set({ publicMenuSlug: slug, updatedAt: new Date() })
       .where(eq(organizations.id, organizationId));
     return slug;
   }

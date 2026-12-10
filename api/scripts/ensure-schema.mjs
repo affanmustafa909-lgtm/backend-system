@@ -129,6 +129,7 @@ const STATEMENTS = [
     table_id uuid REFERENCES pops_tables(id) ON DELETE SET NULL,
     table_number text,
     party_notes text,
+    preorder_lines_json text,
     staff_notes text,
     contacted_at timestamptz,
     confirmed_at timestamptz,
@@ -142,6 +143,7 @@ const STATEMENTS = [
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
   )`,
+  `ALTER TABLE pops_table_reservations ADD COLUMN IF NOT EXISTS preorder_lines_json text`,
   `CREATE UNIQUE INDEX IF NOT EXISTS pops_table_reservations_reference_uidx ON pops_table_reservations (organization_id, reference)`,
   `CREATE INDEX IF NOT EXISTS pops_table_reservations_branch_time_idx ON pops_table_reservations (branch_id, preferred_at)`,
   `CREATE INDEX IF NOT EXISTS pops_table_reservations_table_overlap_idx ON pops_table_reservations (table_id, preferred_at, ends_at) WHERE table_id IS NOT NULL AND status IN ('confirmed','checked_in','seated')`,

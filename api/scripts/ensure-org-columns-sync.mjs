@@ -66,6 +66,7 @@ const ORG_STATEMENTS = [
     table_id uuid REFERENCES pops_tables(id) ON DELETE SET NULL,
     table_number text,
     party_notes text,
+    preorder_lines_json text,
     staff_notes text,
     contacted_at timestamptz,
     confirmed_at timestamptz,
@@ -79,6 +80,7 @@ const ORG_STATEMENTS = [
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
   )`,
+  `ALTER TABLE pops_table_reservations ADD COLUMN IF NOT EXISTS preorder_lines_json text`,
   `CREATE UNIQUE INDEX IF NOT EXISTS pops_table_reservations_reference_uidx ON pops_table_reservations (organization_id, reference)`,
   // Super Admin Google Authenticator — must exist before login selects MFA state.
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc text`,
