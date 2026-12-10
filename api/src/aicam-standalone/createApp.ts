@@ -9,6 +9,11 @@ import bcrypt from "bcryptjs";
 import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { brandAdapters, listBrandAdapters } from "./adapters/brands";
+import {
+  DEMO_BROWSER_FEED,
+  classifyStream,
+  generateAiPoints,
+} from "./aiDetections";
 import { JsonStore } from "./db";
 import type { Camera, EdgeDevice, Integration, JwtPayload, User } from "./types";
 
@@ -35,6 +40,8 @@ const cameraInputSchema = z.object({
   enabled: z.boolean().default(true),
   tags: z.array(z.string()).default([]),
   metadata: z.record(z.unknown()).default({}),
+  /** Optional browser-playable HLS/MP4/MJPEG URL when RTSP can't play in the web UI. */
+  previewUrl: z.string().max(2000).optional().nullable(),
 });
 const deviceInputSchema = z.object({
   branchId: z.string().uuid(),
@@ -355,7 +362,11 @@ export function createAicamApp(): Router {
       enabled: parsed.data.enabled,
       status: probe.ok ? "online" : "unknown",
       tags: parsed.data.tags,
-      metadata: { ...parsed.data.metadata, lastProbe: probe },
+      metadata: {
+        ...parsed.data.metadata,
+        lastProbe: probe,
+        ...(parsed.data.previewUrl ? { previewUrl: parsed.data.previewUrl } : {}),
+      },
       lastSeenAt: probe.ok ? nowIso() : null,
       createdAt: nowIso(),
       updatedAt: nowIso(),
@@ -364,6 +375,83 @@ export function createAicamApp(): Router {
       db.cameras.push(camera);
     });
     res.status(201).json({ camera: publicCamera(camera), probe });
+  });
+
+  function findOrgCamera(req: Request, orgId: string): Camera | undefined {
+    return store.snapshot.cameras.find(
+      (c) => c.id === String(req.params.id) && c.organizationId === orgId,
+    );
+  }
+
+  function livePayload(camera: Camera) {
+    const previewMeta =
+      typeof camera.metadata?.previewUrl === "string" ? camera.metadata.previewUrl : null;
+    const classified = classifyStream(previewMeta || camera.streamUrl);
+    const usesDemo = classified.mode === "rtsp" || classified.mode === "none";
+    const playUrl = usesDemo ? DEMO_BROWSER_FEED : classified.playUrl;
+    const aiPoints = camera.enabled ? generateAiPoints(camera.id) : [];
+    return {
+      camera: publicCamera(camera),
+      playback: {
+        mode: usesDemo ? ("demo" as const) : classified.mode,
+        playUrl,
+        sourceUrl: camera.streamUrl,
+        note: usesDemo
+          ? "Browsers cannot play RTSP directly. Showing a demo live feed with AI points until an edge HLS/WebRTC bridge is connected. Set Preview URL (HLS/MP4/MJPEG) for real browser video."
+          : "Playing browser-compatible stream with live AI detection overlays.",
+      },
+      aiPoints,
+      generatedAt: nowIso(),
+    };
+  }
+
+  router.get("/v1/cameras/:id/live", requireAuth, (req, res) => {
+    const orgId = auth(req).user!.organizationId;
+    const camera = findOrgCamera(req, orgId);
+    if (!camera) return res.status(404).json({ message: "Camera not found" });
+    res.json(livePayload(camera));
+  });
+
+  router.get("/v1/cameras/:id/ai-points", requireAuth, (req, res) => {
+    const orgId = auth(req).user!.organizationId;
+    const camera = findOrgCamera(req, orgId);
+    if (!camera) return res.status(404).json({ message: "Camera not found" });
+    res.json({
+      cameraId: camera.id,
+      aiPoints: camera.enabled ? generateAiPoints(camera.id) : [],
+      generatedAt: nowIso(),
+    });
+  });
+
+  router.post("/v1/cameras/:id/ai-scan", requireAuth, requireRole(canOperate), (req, res) => {
+    const orgId = auth(req).user!.organizationId;
+    const camera = findOrgCamera(req, orgId);
+    if (!camera) return res.status(404).json({ message: "Camera not found" });
+    const aiPoints = generateAiPoints(camera.id, 6);
+    const branch = store.snapshot.branches.find((b) => b.id === camera.branchId);
+    const event = {
+      id: randomUUID(),
+      organizationId: orgId,
+      integrationId: null as string | null,
+      type: "ai.scan",
+      tableRef: aiPoints.find((p) => p.kind === "table")?.label ?? null,
+      cameraId: camera.id,
+      branchCode: branch?.code ?? null,
+      payload: { aiPoints, cameraName: camera.name },
+      occurredAt: nowIso(),
+      createdAt: nowIso(),
+    };
+    store.update((db) => {
+      const row = db.cameras.find((c) => c.id === camera.id);
+      if (row) {
+        row.lastSeenAt = nowIso();
+        row.status = "online";
+        row.updatedAt = nowIso();
+        row.metadata = { ...row.metadata, lastAiScanAt: nowIso(), lastAiCount: aiPoints.length };
+      }
+      db.events.push(event);
+    });
+    res.status(201).json({ aiPoints, event, generatedAt: nowIso() });
   });
 
   router.patch("/v1/cameras/:id", requireAuth, requireRole(canOperate), (req, res) => {
