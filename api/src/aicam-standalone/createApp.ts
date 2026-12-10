@@ -6,7 +6,7 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import bcrypt from "bcryptjs";
-import { Router, type NextFunction, type Request, type Response } from "express";
+import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { brandAdapters, listBrandAdapters } from "./adapters/brands";
 import { JsonStore } from "./db";
@@ -61,7 +61,11 @@ const integrationEventSchema = z.object({
   occurredAt: z.string().datetime().optional(),
 });
 
-type AuthedRequest = Request & { user?: JwtPayload; integration?: Integration };
+/** Omit Express `user` (Passport User) so our JWT payload does not conflict. */
+type AuthedRequest = Omit<Request, "user"> & {
+  user?: JwtPayload;
+  integration?: Integration;
+};
 
 function b64url(input: string | Buffer): string {
   return Buffer.from(input)
@@ -129,40 +133,53 @@ export function createAicamApp(): Router {
   };
   const obfuscateSecret = (plain: string) => Buffer.from(plain, "utf8").toString("base64");
 
-  function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-    const header = req.headers.authorization ?? "";
+  const requireAuth: RequestHandler = (req, res, next) => {
+    const areq = req as AuthedRequest;
+    const header = areq.headers.authorization ?? "";
     const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-    if (!token) return res.status(401).json({ message: "Missing bearer token" });
+    if (!token) {
+      res.status(401).json({ message: "Missing bearer token" });
+      return;
+    }
     try {
-      req.user = verifyAccessToken(token, secret);
+      areq.user = verifyAccessToken(token, secret);
       next();
     } catch {
-      return res.status(401).json({ message: "Invalid or expired token" });
+      res.status(401).json({ message: "Invalid or expired token" });
     }
-  }
+  };
 
-  function requireApiKey(req: AuthedRequest, res: Response, next: NextFunction) {
-    const header = req.headers.authorization ?? "";
+  const requireApiKey: RequestHandler = (req, res, next) => {
+    const areq = req as AuthedRequest;
+    const header = areq.headers.authorization ?? "";
     const raw = header.startsWith("Bearer ") ? header.slice(7) : "";
     if (!raw.startsWith("aicam_")) {
-      return res.status(401).json({ message: "Integration API key required" });
+      res.status(401).json({ message: "Integration API key required" });
+      return;
     }
     const integration = store.snapshot.integrations.find(
       (i) => i.apiKeyHash === hashApiKey(raw) && i.enabled,
     );
-    if (!integration) return res.status(401).json({ message: "Invalid API key" });
-    req.integration = integration;
+    if (!integration) {
+      res.status(401).json({ message: "Invalid API key" });
+      return;
+    }
+    areq.integration = integration;
     next();
-  }
+  };
 
-  function requireRole(check: (role: User["role"]) => boolean) {
-    return (req: AuthedRequest, res: Response, next: NextFunction) => {
-      if (!req.user || !check(req.user.role)) {
-        return res.status(403).json({ message: "Insufficient permissions" });
+  function requireRole(check: (role: User["role"]) => boolean): RequestHandler {
+    return (req, res, next) => {
+      const areq = req as AuthedRequest;
+      if (!areq.user || !check(areq.user.role)) {
+        res.status(403).json({ message: "Insufficient permissions" });
+        return;
       }
       next();
     };
   }
+
+  const auth = (req: Request): AuthedRequest => req as AuthedRequest;
 
   router.get("/health", (_req, res) => {
     res.json({ ok: true, service: "ai-camera-monitoring-api", mount: "/aicam", time: nowIso() });
@@ -236,8 +253,8 @@ export function createAicamApp(): Router {
     });
   });
 
-  router.get("/v1/auth/me", requireAuth, (req: AuthedRequest, res) => {
-    const user = store.snapshot.users.find((u) => u.id === req.user!.sub);
+  router.get("/v1/auth/me", requireAuth, (req, res) => {
+    const user = store.snapshot.users.find((u) => u.id === auth(req).user!.sub);
     if (!user) return res.status(401).json({ message: "User not found" });
     res.json({
       user: publicUser(user),
@@ -246,8 +263,8 @@ export function createAicamApp(): Router {
     });
   });
 
-  router.get("/v1/dashboard", requireAuth, (req: AuthedRequest, res) => {
-    const orgId = req.user!.organizationId;
+  router.get("/v1/dashboard", requireAuth, (req, res) => {
+    const orgId = auth(req).user!.organizationId;
     const cameras = store.snapshot.cameras.filter((c) => c.organizationId === orgId);
     const devices = store.snapshot.devices.filter((d) => d.organizationId === orgId);
     const integrations = store.snapshot.integrations.filter((i) => i.organizationId === orgId);
@@ -273,24 +290,24 @@ export function createAicamApp(): Router {
     });
   });
 
-  router.get("/v1/branches", requireAuth, (req: AuthedRequest, res) => {
+  router.get("/v1/branches", requireAuth, (req, res) => {
     res.json({
-      branches: store.snapshot.branches.filter((b) => b.organizationId === req.user!.organizationId),
+      branches: store.snapshot.branches.filter((b) => b.organizationId === auth(req).user!.organizationId),
     });
   });
 
-  router.get("/v1/cameras", requireAuth, (req: AuthedRequest, res) => {
-    const orgId = req.user!.organizationId;
+  router.get("/v1/cameras", requireAuth, (req, res) => {
+    const orgId = auth(req).user!.organizationId;
     const branchId = typeof req.query.branchId === "string" ? req.query.branchId : null;
     let cameras = store.snapshot.cameras.filter((c) => c.organizationId === orgId);
     if (branchId) cameras = cameras.filter((c) => c.branchId === branchId);
     res.json({ cameras: cameras.map(publicCamera) });
   });
 
-  router.post("/v1/cameras", requireAuth, requireRole(canOperate), async (req: AuthedRequest, res) => {
+  router.post("/v1/cameras", requireAuth, requireRole(canOperate), async (req, res) => {
     const parsed = cameraInputSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
-    const orgId = req.user!.organizationId;
+    const orgId = auth(req).user!.organizationId;
     const branch = store.snapshot.branches.find(
       (b) => b.id === parsed.data.branchId && b.organizationId === orgId,
     );
@@ -327,8 +344,8 @@ export function createAicamApp(): Router {
     res.status(201).json({ camera: publicCamera(camera), probe });
   });
 
-  router.patch("/v1/cameras/:id", requireAuth, requireRole(canOperate), (req: AuthedRequest, res) => {
-    const orgId = req.user!.organizationId;
+  router.patch("/v1/cameras/:id", requireAuth, requireRole(canOperate), (req, res) => {
+    const orgId = auth(req).user!.organizationId;
     const camera = store.snapshot.cameras.find(
       (c) => c.id === req.params.id && c.organizationId === orgId,
     );
@@ -347,24 +364,24 @@ export function createAicamApp(): Router {
     res.json({ camera: publicCamera(store.snapshot.cameras.find((c) => c.id === camera.id)!) });
   });
 
-  router.delete("/v1/cameras/:id", requireAuth, requireRole(canManage), (req: AuthedRequest, res) => {
-    const orgId = req.user!.organizationId;
+  router.delete("/v1/cameras/:id", requireAuth, requireRole(canManage), (req, res) => {
+    const orgId = auth(req).user!.organizationId;
     store.update((db) => {
       db.cameras = db.cameras.filter((c) => !(c.id === req.params.id && c.organizationId === orgId));
     });
     res.status(204).end();
   });
 
-  router.get("/v1/devices", requireAuth, (req: AuthedRequest, res) => {
+  router.get("/v1/devices", requireAuth, (req, res) => {
     res.json({
-      devices: store.snapshot.devices.filter((d) => d.organizationId === req.user!.organizationId),
+      devices: store.snapshot.devices.filter((d) => d.organizationId === auth(req).user!.organizationId),
     });
   });
 
-  router.post("/v1/devices", requireAuth, requireRole(canManage), (req: AuthedRequest, res) => {
+  router.post("/v1/devices", requireAuth, requireRole(canManage), (req, res) => {
     const parsed = deviceInputSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
-    const orgId = req.user!.organizationId;
+    const orgId = auth(req).user!.organizationId;
     const branch = store.snapshot.branches.find(
       (b) => b.id === parsed.data.branchId && b.organizationId === orgId,
     );
@@ -406,21 +423,21 @@ export function createAicamApp(): Router {
     res.json({ ok: true, device: store.snapshot.devices.find((d) => d.id === device.id) });
   });
 
-  router.get("/v1/integrations", requireAuth, (req: AuthedRequest, res) => {
+  router.get("/v1/integrations", requireAuth, (req, res) => {
     res.json({
       integrations: store.snapshot.integrations
-        .filter((i) => i.organizationId === req.user!.organizationId)
+        .filter((i) => i.organizationId === auth(req).user!.organizationId)
         .map(({ apiKeyHash: _h, ...rest }) => rest),
     });
   });
 
-  router.post("/v1/integrations", requireAuth, requireRole(canManage), (req: AuthedRequest, res) => {
+  router.post("/v1/integrations", requireAuth, requireRole(canManage), (req, res) => {
     const parsed = integrationInputSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
     const key = generateApiKey();
     const integration: Integration = {
       id: randomUUID(),
-      organizationId: req.user!.organizationId,
+      organizationId: auth(req).user!.organizationId,
       name: parsed.data.name,
       kind: parsed.data.kind,
       apiKeyHash: key.hash,
@@ -443,8 +460,8 @@ export function createAicamApp(): Router {
     });
   });
 
-  router.get("/v1/integrations/floor-summary", requireApiKey, (req: AuthedRequest, res) => {
-    const orgId = req.integration!.organizationId;
+  router.get("/v1/integrations/floor-summary", requireApiKey, (req, res) => {
+    const orgId = auth(req).integration!.organizationId;
     const cameras = store.snapshot.cameras.filter((c) => c.organizationId === orgId);
     const devices = store.snapshot.devices.filter((d) => d.organizationId === orgId);
     res.json({
@@ -468,13 +485,13 @@ export function createAicamApp(): Router {
     });
   });
 
-  router.post("/v1/integrations/events", requireApiKey, (req: AuthedRequest, res) => {
+  router.post("/v1/integrations/events", requireApiKey, (req, res) => {
     const parsed = integrationEventSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
     const event = {
       id: randomUUID(),
-      organizationId: req.integration!.organizationId,
-      integrationId: req.integration!.id,
+      organizationId: auth(req).integration!.organizationId,
+      integrationId: auth(req).integration!.id,
       type: parsed.data.type,
       tableRef: parsed.data.tableRef ?? null,
       cameraId: parsed.data.cameraId ?? null,
@@ -490,10 +507,10 @@ export function createAicamApp(): Router {
     res.status(201).json({ event });
   });
 
-  router.get("/v1/events", requireAuth, (req: AuthedRequest, res) => {
+  router.get("/v1/events", requireAuth, (req, res) => {
     res.json({
       events: store.snapshot.events
-        .filter((e) => e.organizationId === req.user!.organizationId)
+        .filter((e) => e.organizationId === auth(req).user!.organizationId)
         .slice(-100)
         .reverse(),
     });

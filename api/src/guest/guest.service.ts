@@ -437,7 +437,7 @@ export class GuestService {
     }));
     const linesTotal = lines.reduce((sum, line) => sum + line.qty * line.unitPrice, 0);
     const totalPkr = bill?.totalPkr && bill.totalPkr > 0 ? bill.totalPkr : linesTotal;
-    const rawNotes = (bill?.notes ?? ticket.notes ?? "").trim();
+    const rawNotes = (bill?.notes ?? "").trim();
     const notes =
       rawNotes
         .replace(/^\[Guest QR\]\s*/i, "")
@@ -493,8 +493,11 @@ export class GuestService {
       .limit(40);
     const hit = rows.find((r) => r.tableNumber.trim().toLowerCase() === want);
     if (!hit) return null;
-    const kind =
-      hit.kind === "request_bill" || hit.kind === "water" || hit.kind === "help"
+    const kind: "request_bill" | "water" | "help" | "call_waiter" =
+      hit.kind === "request_bill" ||
+      hit.kind === "water" ||
+      hit.kind === "help" ||
+      hit.kind === "call_waiter"
         ? hit.kind
         : "call_waiter";
     const status = hit.status === "acked" ? ("acked" as const) : ("open" as const);
