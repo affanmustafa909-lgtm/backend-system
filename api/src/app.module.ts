@@ -27,6 +27,7 @@ import { TaqreebModule } from "./taqreeb/taqreeb.module";
 import { SecurityModule } from "./security/security.module";
 import { TablesModule } from "./tables/tables.module";
 import { GuestModule } from "./guest/guest.module";
+import { ReservationsModule } from "./reservations/reservations.module";
 import { UsersModule } from "./users/users.module";
 import { PlatformModule } from "./platform/platform.module";
 import { PlatformMediaModule } from "./platform-media/platform-media.module";
@@ -68,6 +69,7 @@ import { ReportsModule } from "./reports/reports.module";
     KitchenModule,
     TablesModule,
     GuestModule,
+    ReservationsModule,
     UsersModule,
     PlatformModule,
     PlatformMediaModule,

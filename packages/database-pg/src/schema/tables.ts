@@ -78,3 +78,62 @@ export const popsGuestFeedback = pgTable("pops_guest_feedback", {
   comment: text("comment"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Guest order guards — idempotency keys and rate-limit windows for table QR.
+ * Prevents duplicate KOT generation and abuse.
+ */
+export const popsGuestOrderGuards = pgTable("pops_guest_order_guards", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  branchId: uuid("branch_id")
+    .notNull()
+    .references(() => popsBranches.id, { onDelete: "cascade" }),
+  tableId: uuid("table_id").references(() => popsTables.id, { onDelete: "set null" }),
+  tableToken: text("table_token").notNull(),
+  /** Client-supplied idempotency key (unique per org when present). */
+  idempotencyKey: text("idempotency_key"),
+  /** Guest order ref created for this key (G-…). */
+  orderRef: text("order_ref"),
+  kind: text("kind").notNull().default("order"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Advance table reservations from `/r/{reservationToken}`.
+ * Public create is always `pending`; staff confirm and assign tables.
+ */
+export const popsTableReservations = pgTable("pops_table_reservations", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  branchId: uuid("branch_id")
+    .notNull()
+    .references(() => popsBranches.id, { onDelete: "cascade" }),
+  reference: text("reference").notNull(),
+  status: text("status").notNull().default("pending"),
+  guestName: text("guest_name").notNull(),
+  guestPhone: text("guest_phone").notNull(),
+  guestCount: integer("guest_count").notNull(),
+  preferredAt: timestamp("preferred_at", { withTimezone: true }).notNull(),
+  durationMinutes: integer("duration_minutes").notNull().default(90),
+  endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+  tableId: uuid("table_id").references(() => popsTables.id, { onDelete: "set null" }),
+  tableNumber: text("table_number"),
+  partyNotes: text("party_notes"),
+  staffNotes: text("staff_notes"),
+  contactedAt: timestamp("contacted_at", { withTimezone: true }),
+  confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+  checkedInAt: timestamp("checked_in_at", { withTimezone: true }),
+  seatedAt: timestamp("seated_at", { withTimezone: true }),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+  rejectedAt: timestamp("rejected_at", { withTimezone: true }),
+  noShowAt: timestamp("no_show_at", { withTimezone: true }),
+  seatedOrderRef: text("seated_order_ref"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

@@ -52,15 +52,25 @@ import {
   popsBills,
   popsBranches,
   popsGuestFeedback,
+  popsGuestOrderGuards,
   popsGuestServiceRequests,
   popsKitchenTickets,
+  popsMenuItemVariants,
+  popsMenuItems,
   popsTables,
+  popsTaxSettings,
   type PlatformPgDb,
 } from "@platform/database-pg";
 import { BillingService } from "../billing/billing.service";
 import { DRIZZLE } from "../drizzle/drizzle.tokens";
 import { KitchenService } from "../kitchen/kitchen.service";
 import { dineInTableLabel, findTableBooking } from "../tables/table-booking";
+import {
+  assertGuestWithinGeofence,
+  assertPublicRateLimit,
+  resolveGuestPosCharges,
+  verifyGuestOrderPin,
+} from "./guest-security";
 
 const STATUS_LABELS: Record<GuestOrderStatus["status"], string> = {
   new: "Order received",
@@ -68,6 +78,10 @@ const STATUS_LABELS: Record<GuestOrderStatus["status"], string> = {
   ready: "Ready — waiting for waiter",
   done: "Delivered",
 };
+
+function normalizeLabel(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
 
 function mergeLines(
   existing: { label: string; qty: number; unitPrice: number; menuItemId?: string }[],
@@ -92,7 +106,28 @@ export class GuestService {
   ) {}
 
   async createOrder(input: GuestCreateOrder): Promise<GuestCreateOrderResponse> {
+    assertPublicRateLimit(`order:${input.menuToken}:${input.tableToken}`);
     const ctx = await this.resolveGuestContext(input.menuToken, input.tableToken);
+    await this.enforceGuestSecurity(ctx, {
+      staffPin: input.staffPin,
+      clientLat: input.clientLat,
+      clientLng: input.clientLng,
+    });
+
+    const idempotencyKey = input.idempotencyKey?.trim() || null;
+    if (idempotencyKey) {
+      const prior = await this.findIdempotentOrder(ctx.org.id, idempotencyKey);
+      if (prior) {
+        return this.getCreateOrderResponseFromRef(
+          prior,
+          ctx.table.tableNumber,
+          input.orderMode === "takeaway" ? "takeaway" : "dine-in",
+        );
+      }
+    }
+
+    await this.assertOrderRateLimits(ctx);
+
     const orderMode = input.orderMode === "takeaway" ? "takeaway" : "dine-in";
     const stationLabel =
       orderMode === "takeaway"
@@ -105,12 +140,9 @@ export class GuestService {
       : `[Guest QR] [${modeTag}]`;
     const sessionToken = input.guestOrderToken?.trim() || null;
 
-    const lines = input.lines.map((l) => ({
-      label: l.label.trim(),
-      qty: l.qty,
-      unitPrice: l.unitPrice,
-      ...(l.menuItemId ? { menuItemId: l.menuItemId } : {}),
-    }));
+    // Server-side prices only — never trust client unitPrice.
+    const lines = await this.repriceGuestLines(ctx.table.branchId, input.lines);
+    const posCharges = await this.loadGuestPosCharges(ctx.table.branchId, orderMode);
 
     // Dine-in: table stays uniquely booked until pay — only the same guestOrderToken may add-more.
     if (orderMode === "dine-in") {
@@ -177,6 +209,8 @@ export class GuestService {
         const bill = await this.billing.updateBill(ctx.org.id, held.id, {
           lines: billLines,
           notes,
+          servicePct: posCharges.servicePct,
+          taxPct: posCharges.taxPct,
         });
         totalPkr = bill.total;
       } else {
@@ -187,9 +221,17 @@ export class GuestService {
           lines: billLines,
           notes,
           status: "held",
+          servicePct: posCharges.servicePct,
+          taxPct: posCharges.taxPct,
         });
         totalPkr = bill.total;
       }
+
+      await this.recordOrderGuard(ctx, {
+        idempotencyKey,
+        orderRef: openTicket.orderRef,
+        kind: "order_add",
+      });
 
       return {
         guestOrderToken: openTicket.orderRef,
@@ -266,6 +308,8 @@ export class GuestService {
               unitPrice: l.unitPrice ?? 0,
             })),
             notes,
+            servicePct: posCharges.servicePct,
+            taxPct: posCharges.taxPct,
           });
           totalPkr = bill.total;
         } else {
@@ -280,9 +324,17 @@ export class GuestService {
             })),
             notes,
             status: "held",
+            servicePct: posCharges.servicePct,
+            taxPct: posCharges.taxPct,
           });
           totalPkr = bill.total;
         }
+
+        await this.recordOrderGuard(ctx, {
+          idempotencyKey,
+          orderRef: continueOrderRef,
+          kind: "order_add",
+        });
 
         return {
           guestOrderToken: continueOrderRef,
@@ -294,6 +346,13 @@ export class GuestService {
           kitchenStatus: this.asKitchenStatus(ticket.status),
         };
       }
+    }
+
+    const racedOpen = await this.findOpenTicketForTable(ctx.table.branchId, stationLabel);
+    if (racedOpen?.orderRef) {
+      throw new BadRequestException(
+        `Table ${ctx.table.tableNumber} was just booked by order ${racedOpen.orderRef}. Refresh and continue that session.`,
+      );
     }
 
     const orderRef = `G-${randomBytes(5).toString("hex").toUpperCase()}`;
@@ -317,9 +376,16 @@ export class GuestService {
       })),
       notes,
       status: "held",
+      servicePct: posCharges.servicePct,
+      taxPct: posCharges.taxPct,
     });
 
     const guestOrderToken = ticket.orderRef ?? orderRef;
+    await this.recordOrderGuard(ctx, {
+      idempotencyKey,
+      orderRef: guestOrderToken,
+      kind: "order",
+    });
     return {
       guestOrderToken,
       orderRef: guestOrderToken,
@@ -511,7 +577,13 @@ export class GuestService {
   }
 
   async pay(input: GuestPay): Promise<GuestPayResponse> {
+    assertPublicRateLimit(`pay:${input.menuToken}:${input.tableToken}`);
     const ctx = await this.resolveGuestContext(input.menuToken, input.tableToken);
+    await this.enforceGuestSecurity(ctx, {
+      staffPin: input.staffPin,
+      clientLat: input.clientLat,
+      clientLng: input.clientLng,
+    });
     const token = input.guestOrderToken.trim();
     if (!token) throw new NotFoundException("Order not found");
 
@@ -645,7 +717,36 @@ export class GuestService {
   }
 
   async createServiceRequest(input: GuestServiceRequest): Promise<{ ok: true; id: string }> {
+    assertPublicRateLimit(`svc:${input.menuToken}:${input.tableToken}`, 20);
     const ctx = await this.resolveGuestContext(input.menuToken, input.tableToken);
+    await this.enforceGuestSecurity(ctx, {
+      staffPin: input.staffPin,
+      clientLat: input.clientLat,
+      clientLng: input.clientLng,
+    });
+
+    // Deduplicate identical open calls within 60s.
+    try {
+      const since = new Date(Date.now() - 60_000);
+      const open = await this.db
+        .select({ id: popsGuestServiceRequests.id, createdAt: popsGuestServiceRequests.createdAt, kind: popsGuestServiceRequests.kind })
+        .from(popsGuestServiceRequests)
+        .where(
+          and(
+            eq(popsGuestServiceRequests.branchId, ctx.table.branchId),
+            eq(popsGuestServiceRequests.tableNumber, ctx.table.tableNumber),
+            inArray(popsGuestServiceRequests.status, ["open", "acked"]),
+          ),
+        )
+        .orderBy(desc(popsGuestServiceRequests.createdAt))
+        .limit(10);
+      const kind = input.kind ?? "call_waiter";
+      const dup = open.find((r) => r.kind === kind && r.createdAt >= since);
+      if (dup) return { ok: true, id: dup.id };
+    } catch {
+      /* ignore */
+    }
+
     const id = await this.recordServiceRequest({
       organizationId: ctx.org.id,
       branchId: ctx.table.branchId,
@@ -896,6 +997,11 @@ export class GuestService {
         status: organizations.status,
         systemType: organizations.systemType,
         publicMenuSlug: organizations.publicMenuSlug,
+        guestOrderPinHash: organizations.guestOrderPinHash,
+        guestOrderPinDate: organizations.guestOrderPinDate,
+        guestGeoRadiusM: organizations.guestGeoRadiusM,
+        guestOrderCooldownSec: organizations.guestOrderCooldownSec,
+        guestMaxOrdersPerHour: organizations.guestMaxOrdersPerHour,
       })
       .from(organizations)
       .where(eq(organizations.publicMenuSlug, token))
@@ -932,13 +1038,239 @@ export class GuestService {
     }
 
     const [branch] = await this.db
-      .select({ id: popsBranches.id, code: popsBranches.code, name: popsBranches.name })
+      .select({
+        id: popsBranches.id,
+        code: popsBranches.code,
+        name: popsBranches.name,
+        latitude: popsBranches.latitude,
+        longitude: popsBranches.longitude,
+        timezone: popsBranches.timezone,
+      })
       .from(popsBranches)
       .where(eq(popsBranches.id, table.branchId))
       .limit(1);
     if (!branch) throw new NotFoundException("Branch not found");
 
     return { org, table, branch };
+  }
+
+  private async enforceGuestSecurity(
+    ctx: Awaited<ReturnType<GuestService["resolveGuestContext"]>>,
+    input: { staffPin?: string; clientLat?: number; clientLng?: number },
+  ): Promise<void> {
+    const timezone = ctx.branch.timezone || "Asia/Karachi";
+    await verifyGuestOrderPin({
+      pin: input.staffPin,
+      pinHash: ctx.org.guestOrderPinHash,
+      pinDate: ctx.org.guestOrderPinDate,
+      branchTimezone: timezone,
+    });
+
+    const radiusM = ctx.org.guestGeoRadiusM ?? 100;
+    const branchLat = ctx.branch.latitude != null ? Number(ctx.branch.latitude) : null;
+    const branchLng = ctx.branch.longitude != null ? Number(ctx.branch.longitude) : null;
+    assertGuestWithinGeofence({
+      radiusM,
+      branchLat: Number.isFinite(branchLat) ? branchLat : null,
+      branchLng: Number.isFinite(branchLng) ? branchLng : null,
+      clientLat: input.clientLat,
+      clientLng: input.clientLng,
+    });
+  }
+
+  /** Recalculate every line from menu catalog — ignore client prices. */
+  private async repriceGuestLines(
+    branchId: string,
+    lines: GuestCreateOrder["lines"],
+  ): Promise<{ label: string; qty: number; unitPrice: number; menuItemId?: string }[]> {
+    const menuRows = await this.db
+      .select({
+        id: popsMenuItems.id,
+        name: popsMenuItems.name,
+        portion: popsMenuItems.portion,
+        price: popsMenuItems.pricePkr,
+      })
+      .from(popsMenuItems)
+      .where(and(eq(popsMenuItems.branchId, branchId), eq(popsMenuItems.isActive, true)));
+
+    const variants = await this.db
+      .select({
+        id: popsMenuItemVariants.id,
+        menuItemId: popsMenuItemVariants.menuItemId,
+        label: popsMenuItemVariants.label,
+        price: popsMenuItemVariants.pricePkr,
+      })
+      .from(popsMenuItemVariants)
+      .where(
+        and(
+          inArray(
+            popsMenuItemVariants.menuItemId,
+            menuRows.map((m) => m.id).length ? menuRows.map((m) => m.id) : ["00000000-0000-0000-0000-000000000000"],
+          ),
+          eq(popsMenuItemVariants.isActive, true),
+        ),
+      );
+
+    const out: { label: string; qty: number; unitPrice: number; menuItemId?: string }[] = [];
+    for (const line of lines) {
+      const qty = Math.max(1, Math.floor(line.qty));
+      if (!line.menuItemId) {
+        throw new BadRequestException(`Menu item required for "${line.label}" — refresh the menu`);
+      }
+      const item = menuRows.find((m) => m.id === line.menuItemId);
+      if (!item) {
+        throw new BadRequestException(`Unknown or inactive menu item: ${line.label}`);
+      }
+      const itemVariants = variants.filter((v) => v.menuItemId === item.id);
+      let unitPrice = item.price;
+      let label = item.portion ? `${item.name} (${item.portion})` : item.name;
+      if (itemVariants.length > 0) {
+        const byLabel = itemVariants.find(
+          (v) =>
+            line.label.toLowerCase().includes(v.label.toLowerCase()) ||
+            normalizeLabel(line.label) === normalizeLabel(`${item.name} (${v.label})`),
+        );
+        const chosen = byLabel ?? itemVariants[0]!;
+        unitPrice = chosen.price;
+        label = `${item.name} (${chosen.label})`;
+      }
+      out.push({
+        label,
+        qty,
+        unitPrice: Math.max(0, Math.floor(unitPrice)),
+        menuItemId: item.id,
+      });
+    }
+    return out;
+  }
+
+  private async loadGuestPosCharges(
+    branchId: string,
+    orderMode: "dine-in" | "takeaway",
+  ): Promise<{ servicePct: number; taxPct: number }> {
+    try {
+      const [row] = await this.db
+        .select({
+          posChargesJson: popsTaxSettings.posChargesJson,
+          serviceTaxPct: popsTaxSettings.serviceTaxPct,
+          salesTaxPct: popsTaxSettings.salesTaxPct,
+        })
+        .from(popsTaxSettings)
+        .where(eq(popsTaxSettings.branchId, branchId))
+        .limit(1);
+      return resolveGuestPosCharges(
+        row?.posChargesJson,
+        {
+          serviceTaxPct: row?.serviceTaxPct ?? 0,
+          salesTaxPct: row?.salesTaxPct ?? 0,
+        },
+        orderMode,
+      );
+    } catch {
+      return { servicePct: 0, taxPct: 0 };
+    }
+  }
+
+  private async assertOrderRateLimits(
+    ctx: Awaited<ReturnType<GuestService["resolveGuestContext"]>>,
+  ): Promise<void> {
+    const cooldownSec = ctx.org.guestOrderCooldownSec ?? 45;
+    const maxPerHour = ctx.org.guestMaxOrdersPerHour ?? 12;
+    const sinceHour = new Date(Date.now() - 60 * 60_000);
+    const sinceCooldown = new Date(Date.now() - Math.max(0, cooldownSec) * 1000);
+
+    try {
+      const recent = await this.db
+        .select({
+          id: popsGuestOrderGuards.id,
+          createdAt: popsGuestOrderGuards.createdAt,
+          kind: popsGuestOrderGuards.kind,
+        })
+        .from(popsGuestOrderGuards)
+        .where(
+          and(
+            eq(popsGuestOrderGuards.organizationId, ctx.org.id),
+            eq(popsGuestOrderGuards.tableToken, ctx.table.publicQrToken ?? ""),
+          ),
+        )
+        .orderBy(desc(popsGuestOrderGuards.createdAt))
+        .limit(50);
+
+      const hourCount = recent.filter(
+        (r) => r.kind === "order" && r.createdAt >= sinceHour,
+      ).length;
+      if (hourCount >= maxPerHour) {
+        throw new BadRequestException(
+          `Order limit reached for this table (${maxPerHour}/hour). Ask staff for help.`,
+        );
+      }
+      const lastNew = recent.find((r) => r.kind === "order");
+      if (lastNew && lastNew.createdAt >= sinceCooldown && cooldownSec > 0) {
+        throw new BadRequestException(
+          `Please wait ${cooldownSec}s between new orders, or add items to your open order.`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof BadRequestException) throw err;
+      /* guards table may not exist yet */
+    }
+  }
+
+  private async findIdempotentOrder(
+    organizationId: string,
+    idempotencyKey: string,
+  ): Promise<string | null> {
+    try {
+      const [row] = await this.db
+        .select({ orderRef: popsGuestOrderGuards.orderRef })
+        .from(popsGuestOrderGuards)
+        .where(
+          and(
+            eq(popsGuestOrderGuards.organizationId, organizationId),
+            eq(popsGuestOrderGuards.idempotencyKey, idempotencyKey),
+          ),
+        )
+        .limit(1);
+      return row?.orderRef?.trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async recordOrderGuard(
+    ctx: Awaited<ReturnType<GuestService["resolveGuestContext"]>>,
+    opts: { idempotencyKey: string | null; orderRef: string; kind: string },
+  ): Promise<void> {
+    try {
+      await this.db.insert(popsGuestOrderGuards).values({
+        organizationId: ctx.org.id,
+        branchId: ctx.table.branchId,
+        tableId: ctx.table.id,
+        tableToken: ctx.table.publicQrToken ?? "",
+        idempotencyKey: opts.idempotencyKey,
+        orderRef: opts.orderRef,
+        kind: opts.kind,
+      });
+    } catch {
+      /* unique conflict on idempotency is fine */
+    }
+  }
+
+  private async getCreateOrderResponseFromRef(
+    orderRef: string,
+    tableNumber: string,
+    orderMode: "dine-in" | "takeaway",
+  ): Promise<GuestCreateOrderResponse> {
+    const status = await this.getOrderStatus(orderRef);
+    return {
+      guestOrderToken: orderRef,
+      orderRef,
+      tableNumber,
+      orderMode,
+      priority: status.priority ?? "normal",
+      totalPkr: status.totalPkr,
+      kitchenStatus: status.status,
+    };
   }
 
   private async readGoogleReviewUrl(organizationId: string): Promise<string | null> {

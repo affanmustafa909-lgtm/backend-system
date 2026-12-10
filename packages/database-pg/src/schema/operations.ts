@@ -9,6 +9,12 @@ export const popsBranches = pgTable("pops_branches", {
   code: text("code").notNull(),
   name: text("name").notNull(),
   city: text("city").notNull(),
+  /** WGS84 latitude for guest QR geofence (null = geo checks skipped). */
+  latitude: text("latitude"),
+  /** WGS84 longitude for guest QR geofence (null = geo checks skipped). */
+  longitude: text("longitude"),
+  /** IANA timezone used for daily PIN expiry (default Asia/Karachi). */
+  timezone: text("timezone").notNull().default("Asia/Karachi"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

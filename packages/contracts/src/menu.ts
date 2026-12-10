@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  guestSecuritySettingsSchema,
+  restaurantReservationQrSchema,
+} from "./reservations";
 
 export const MENU_PORTION_VALUES = [
   "full",
@@ -256,6 +260,16 @@ export const publicRestaurantMenuSchema = z.object({
     .optional(),
   googleReviewUrl: z.string().nullable().optional(),
   paymentHint: z.string().nullable().optional(),
+  /** Table-QR security gates for the guest journey. */
+  security: z
+    .object({
+      pinRequired: z.boolean(),
+      geoRequired: z.boolean(),
+      geoRadiusM: z.number().int().nonnegative(),
+      branchLat: z.number().nullable().optional(),
+      branchLng: z.number().nullable().optional(),
+    })
+    .optional(),
 });
 
 export const restaurantMenuQrSchema = z.object({
@@ -291,6 +305,8 @@ export const customerMenuLinksSchema = z.object({
       isActive: z.boolean(),
     }),
   ),
+  reservation: restaurantReservationQrSchema.optional(),
+  guestSecurity: guestSecuritySettingsSchema.optional(),
 });
 
 export const setTableCustomerQrEnabledSchema = z.object({

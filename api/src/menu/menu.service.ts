@@ -29,11 +29,16 @@ import {
   type PlatformPgDb,
 } from "@platform/database-pg";
 import { DRIZZLE } from "../drizzle/drizzle.tokens";
+import { localDateYmd } from "../guest/guest-security";
 import { dineInTableLabel, findTableBooking } from "../tables/table-booking";
 
 import type { MenuPortion } from "@platform/contracts";
 
 function newPublicMenuSlug(): string {
+  return randomBytes(9).toString("base64url");
+}
+
+function newReservationSlug(): string {
   return randomBytes(9).toString("base64url");
 }
 
@@ -399,6 +404,9 @@ export class MenuService implements OnModuleInit {
       }
     }
 
+    const reservation = await this.ensureRestaurantReservationQr(organizationId, branch.code);
+    const guestSecurity = await this.readGuestSecuritySettings(organizationId, branch);
+
     return {
       house,
       showBranding,
@@ -414,7 +422,95 @@ export class MenuService implements OnModuleInit {
           isActive: row.isActive,
         };
       }),
+      reservation,
+      guestSecurity,
     };
+  }
+
+  private async ensureRestaurantReservationQr(organizationId: string, branchCode: string) {
+    const org = await this.requireRestaurantFamilyOrg(organizationId);
+    let slug: string | null = null;
+    try {
+      const [row] = await this.db
+        .select({
+          publicReservationSlug: organizations.publicReservationSlug,
+          publicReservationEnabled: organizations.publicReservationEnabled,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId))
+        .limit(1);
+      slug = row?.publicReservationSlug?.trim() || null;
+      if (!slug) {
+        slug = newReservationSlug();
+        await this.db
+          .update(organizations)
+          .set({ publicReservationSlug: slug, updatedAt: new Date() })
+          .where(eq(organizations.id, organizationId));
+      }
+      const branch = await this.resolvePublicMenuBranch(organizationId, branchCode);
+      return {
+        reservationToken: slug,
+        restaurantName: org.name,
+        branchCode: branch.code,
+        branchName: branch.name,
+        path: `/r/${slug}`,
+        enabled: row?.publicReservationEnabled !== false,
+      };
+    } catch {
+      const branch = await this.resolvePublicMenuBranch(organizationId, branchCode);
+      return {
+        reservationToken: slug ?? organizationId,
+        restaurantName: org.name,
+        branchCode: branch.code,
+        branchName: branch.name,
+        path: `/r/${slug ?? organizationId}`,
+        enabled: true,
+      };
+    }
+  }
+
+  private async readGuestSecuritySettings(
+    organizationId: string,
+    branch: { latitude?: string | null; longitude?: string | null; timezone?: string | null },
+  ) {
+    try {
+      const [org] = await this.db
+        .select({
+          guestOrderPinHash: organizations.guestOrderPinHash,
+          guestOrderPinDate: organizations.guestOrderPinDate,
+          guestGeoRadiusM: organizations.guestGeoRadiusM,
+          guestOrderCooldownSec: organizations.guestOrderCooldownSec,
+          guestMaxOrdersPerHour: organizations.guestMaxOrdersPerHour,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId))
+        .limit(1);
+      const timezone = branch.timezone || "Asia/Karachi";
+      const today = localDateYmd(timezone);
+      const pinDate = org?.guestOrderPinDate ?? null;
+      const pinSet = Boolean(org?.guestOrderPinHash && pinDate === today);
+      return {
+        pinSet,
+        pinDate,
+        geoRadiusM: org?.guestGeoRadiusM ?? 100,
+        orderCooldownSec: org?.guestOrderCooldownSec ?? 45,
+        maxOrdersPerHour: org?.guestMaxOrdersPerHour ?? 12,
+        branchLatitude: branch.latitude ?? null,
+        branchLongitude: branch.longitude ?? null,
+        timezone,
+      };
+    } catch {
+      return {
+        pinSet: false,
+        pinDate: null,
+        geoRadiusM: 100,
+        orderCooldownSec: 45,
+        maxOrdersPerHour: 12,
+        branchLatitude: null,
+        branchLongitude: null,
+        timezone: "Asia/Karachi",
+      };
+    }
   }
 
   private async readPublicMenuEnabled(organizationId: string): Promise<boolean> {
@@ -518,6 +614,52 @@ export class MenuService implements OnModuleInit {
     const googleReviewUrl = await this.readGoogleReviewUrl(org.id);
     const showBranding = await this.readPublicMenuShowBranding(org.id);
 
+    let security: PublicRestaurantMenu["security"] | undefined;
+    if (!viewOnly && tableInfo) {
+      const [tableBranch] = await this.db
+        .select({
+          id: popsBranches.id,
+          latitude: popsBranches.latitude,
+          longitude: popsBranches.longitude,
+          timezone: popsBranches.timezone,
+        })
+        .from(popsBranches)
+        .where(
+          and(eq(popsBranches.organizationId, org.id), eq(popsBranches.code, branchCode)),
+        )
+        .limit(1);
+      const [orgSec] = await this.db
+        .select({
+          guestOrderPinHash: organizations.guestOrderPinHash,
+          guestOrderPinDate: organizations.guestOrderPinDate,
+          guestGeoRadiusM: organizations.guestGeoRadiusM,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, org.id))
+        .limit(1);
+      const timezone = tableBranch?.timezone || "Asia/Karachi";
+      const today = localDateYmd(timezone);
+      const pinRequired = Boolean(
+        orgSec?.guestOrderPinHash && orgSec.guestOrderPinDate === today,
+      );
+      const branchLat =
+        tableBranch?.latitude != null && Number.isFinite(Number(tableBranch.latitude))
+          ? Number(tableBranch.latitude)
+          : null;
+      const branchLng =
+        tableBranch?.longitude != null && Number.isFinite(Number(tableBranch.longitude))
+          ? Number(tableBranch.longitude)
+          : null;
+      const geoRadiusM = orgSec?.guestGeoRadiusM ?? 100;
+      security = {
+        pinRequired,
+        geoRequired: geoRadiusM > 0 && branchLat != null && branchLng != null,
+        geoRadiusM,
+        branchLat,
+        branchLng,
+      };
+    }
+
     return {
       menuToken: slug,
       restaurantName: org.name,
@@ -543,6 +685,7 @@ export class MenuService implements OnModuleInit {
           },
       googleReviewUrl,
       paymentHint: viewOnly ? null : "Pay at table or counter — ask staff when ready",
+      security,
     };
   }
 

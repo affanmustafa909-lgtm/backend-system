@@ -29,6 +29,12 @@ export const guestCreateOrderSchema = z.object({
   guestOrderToken: z.string().min(1).optional(),
   lines: z.array(guestOrderLineSchema).min(1).max(40),
   notes: z.string().max(500).optional(),
+  /** Daily staff PIN (hashed server-side); required when restaurant set today's PIN. */
+  staffPin: z.string().min(4).max(8).optional(),
+  clientLat: z.number().min(-90).max(90).optional(),
+  clientLng: z.number().min(-180).max(180).optional(),
+  /** Prevents duplicate KOT on retries. */
+  idempotencyKey: z.string().min(8).max(64).optional(),
 });
 
 export const guestOrderStatusSchema = z.object({
@@ -77,6 +83,9 @@ export const guestServiceRequestSchema = z.object({
   tableToken: z.string().min(1),
   kind: guestServiceKindSchema.default("call_waiter"),
   note: z.string().max(200).optional(),
+  staffPin: z.string().min(4).max(8).optional(),
+  clientLat: z.number().min(-90).max(90).optional(),
+  clientLng: z.number().min(-180).max(180).optional(),
 });
 
 export const guestFeedbackSchema = z.object({
@@ -105,6 +114,9 @@ export const guestPaySchema = z.object({
   action: z.enum(["request_staff", "settle"]).default("request_staff"),
   payments: z.array(billPaymentSchema).min(1).max(8),
   note: z.string().max(200).optional(),
+  staffPin: z.string().min(4).max(8).optional(),
+  clientLat: z.number().min(-90).max(90).optional(),
+  clientLng: z.number().min(-180).max(180).optional(),
 });
 
 export const guestPayResponseSchema = z.object({
