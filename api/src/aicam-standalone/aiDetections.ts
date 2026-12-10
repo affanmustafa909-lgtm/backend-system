@@ -72,6 +72,8 @@ export function classifyStream(streamUrl: string | null | undefined): {
   if (
     lower.startsWith("http://") ||
     lower.startsWith("https://") ||
+    lower.startsWith("blob:") ||
+    lower.startsWith("/uploads/") ||
     lower.endsWith(".m3u8") ||
     lower.endsWith(".mp4") ||
     lower.endsWith(".webm")

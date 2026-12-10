@@ -4,9 +4,11 @@
  * from Zivra ERP (POPS). Not an ERP module.
  */
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { extname, join, resolve } from "node:path";
 import bcrypt from "bcryptjs";
-import { Router, type Request, type RequestHandler } from "express";
+import express, { Router, type Request, type RequestHandler } from "express";
+import multer from "multer";
 import { z } from "zod";
 import { brandAdapters, listBrandAdapters } from "./adapters/brands";
 import {
@@ -113,8 +115,39 @@ function verifyAccessToken(token: string, secret: string): JwtPayload {
 export function createAicamApp(): Router {
   const secret = process.env.AICAM_JWT_SECRET?.trim() || process.env.JWT_ACCESS_SECRET?.trim() || "aicam-dev-secret";
   const dataDir = resolve(process.env.AICAM_DATA_DIR ?? resolve(process.cwd(), "data", "aicam"));
+  const uploadDir = join(dataDir, "uploads");
+  mkdirSync(uploadDir, { recursive: true });
   const store = new JsonStore(dataDir);
   const router = Router();
+  const TEMP_VIDEO_TTL_MS = 24 * 60 * 60 * 1000;
+  const tempUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 80 * 1024 * 1024, files: 1 },
+    fileFilter: (_req, file, cb) => {
+      const ok =
+        file.mimetype.startsWith("video/") ||
+        /\.(mp4|webm|mov|m4v|ogg)$/i.test(file.originalname);
+      if (!ok) {
+        cb(new Error("Only video files are allowed"));
+        return;
+      }
+      cb(null, true);
+    },
+  });
+
+  function purgeExpiredTempVideos() {
+    const now = Date.now();
+    for (const name of readdirSync(uploadDir)) {
+      if (!name.startsWith("temp_")) continue;
+      const full = join(uploadDir, name);
+      try {
+        const stamp = Number(name.split("_")[1] || 0);
+        if (stamp && now - stamp > TEMP_VIDEO_TTL_MS) unlinkSync(full);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  }
 
   // Explicit CORS for browser calls from the Vercel embed (and direct Railway testing).
   router.use((req, res, next) => {
@@ -275,9 +308,48 @@ export function createAicamApp(): Router {
 
   const auth = (req: Request): AuthedRequest => req as AuthedRequest;
 
+  router.post(
+    "/v1/uploads/temp-video",
+    requireAuth,
+    (req, res, next) => {
+      tempUpload.single("video")(req, res, (err: unknown) => {
+        if (err) {
+          res.status(400).json({ message: err instanceof Error ? err.message : "Upload failed" });
+          return;
+        }
+        next();
+      });
+    },
+    (req, res) => {
+      purgeExpiredTempVideos();
+      const file = (req as Request & { file?: Express.Multer.File }).file;
+      if (!file?.buffer?.length) {
+        res.status(400).json({ message: "Choose a video file to upload" });
+        return;
+      }
+      const ext = extname(file.originalname || "").toLowerCase() || ".mp4";
+      const safeExt = [".mp4", ".webm", ".mov", ".m4v", ".ogg"].includes(ext) ? ext : ".mp4";
+      const filename = `temp_${Date.now()}_${randomUUID().slice(0, 8)}${safeExt}`;
+      writeFileSync(join(uploadDir, filename), file.buffer);
+      const previewUrl = `/uploads/${filename}`;
+      res.status(201).json({
+        previewUrl,
+        filename,
+        bytes: file.size,
+        contentType: file.mimetype,
+        temporary: true,
+        expiresInHours: 24,
+        note: "Temporary preview video — use as Browser preview URL. Cleared after ~24h or Railway disk reset.",
+      });
+    },
+  );
+
   router.get("/health", (_req, res) => {
     res.json({ ok: true, service: "ai-camera-monitoring-api", mount: "/aicam", time: nowIso() });
   });
+
+  // Temporary uploaded preview videos (served under /aicam/uploads/…).
+  router.use("/uploads", express.static(uploadDir, { fallthrough: false, maxAge: "1h" }));
 
   router.get("/v1/meta/brands", (_req, res) => {
     res.json({ brands: listBrandAdapters() });
@@ -538,6 +610,9 @@ export function createAicamApp(): Router {
       if (typeof patch.host === "string" || patch.host === null) row.host = patch.host;
       if (typeof patch.status === "string") row.status = patch.status;
       if (typeof patch.password === "string") row.passwordEnc = obfuscateSecret(patch.password);
+      if (typeof patch.previewUrl === "string" || patch.previewUrl === null) {
+        row.metadata = { ...row.metadata, previewUrl: patch.previewUrl };
+      }
       row.updatedAt = nowIso();
     });
     res.json({ camera: publicCamera(store.snapshot.cameras.find((c) => c.id === camera.id)!) });
