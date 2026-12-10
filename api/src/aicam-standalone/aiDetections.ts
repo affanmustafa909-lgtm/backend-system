@@ -81,8 +81,8 @@ export function classifyStream(streamUrl: string | null | undefined): {
   return { mode: "none", playUrl: null };
 }
 
-/** Public CORS-open MP4 used when RTSP cannot play in-browser (until edge HLS/WebRTC bridge). */
-export const DEMO_BROWSER_FEED = "https://remotion.media/video.mp4";
+/** Public CORS-open café/dining MP4 (people at a table) for RTSP browser preview demos. */
+export const DEMO_BROWSER_FEED = "https://assets.mixkit.co/videos/4879/4879-1080.mp4";
 
 function hash(input: string): number {
   let h = 2166136261;
