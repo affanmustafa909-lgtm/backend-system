@@ -81,9 +81,8 @@ export function classifyStream(streamUrl: string | null | undefined): {
   return { mode: "none", playUrl: null };
 }
 
-/** Public live HLS used when RTSP cannot play in-browser (until edge HLS/WebRTC bridge). */
-export const DEMO_BROWSER_FEED =
-  "https://skynewsau-live.akamaized.net/hls/live/2002689/skynewsau-extra1/master.m3u8";
+/** Public CORS-open MP4 used when RTSP cannot play in-browser (until edge HLS/WebRTC bridge). */
+export const DEMO_BROWSER_FEED = "https://remotion.media/video.mp4";
 
 function hash(input: string): number {
   let h = 2166136261;
