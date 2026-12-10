@@ -10,146 +10,129 @@ export type AiPoint = {
   kind: "person" | "table" | "queue" | "vehicle" | "anomaly" | "object";
 };
 
+export type AiScene = "cafe_couple" | "dining_floor";
+
 function clamp(n: number, min = 0, max = 1): number {
   return Math.min(max, Math.max(min, n));
 }
 
-function hash(input: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
+/** Calibrated for Mixkit café couple clip (4879) and similar 2-person table shots. */
+function cafeCouplePoints(cameraId: string): AiPoint[] {
+  const id = cameraId.slice(0, 8);
+  return [
+    {
+      id: `${id}_person_left`,
+      label: "Person seated",
+      kind: "person",
+      confidence: 0.94,
+      // Man on the left — full head-to-torso
+      x: 0.16,
+      y: 0.06,
+      w: 0.3,
+      h: 0.72,
+    },
+    {
+      id: `${id}_person_right`,
+      label: "Person seated",
+      kind: "person",
+      confidence: 0.93,
+      // Woman on the right — full head-to-torso
+      x: 0.48,
+      y: 0.04,
+      w: 0.34,
+      h: 0.74,
+    },
+    {
+      id: `${id}_table_main`,
+      label: "Table · occupied (2)",
+      kind: "table",
+      confidence: 0.96,
+      // Shared table / cups in foreground
+      x: 0.14,
+      y: 0.56,
+      w: 0.72,
+      h: 0.38,
+    },
+  ];
 }
 
-/**
- * Stable dining-floor detections (not random scatter).
- * Positions stay fixed per camera so overlays do not jump every poll.
- * Only occupancy / confidence drift slowly — like a calm edge model.
- */
-export function generateAiPoints(cameraId: string, _count = 4): AiPoint[] {
-  const seed = hash(cameraId);
-  // Slow occupancy flip (~30s), not every 4s
-  const epoch = Math.floor(Date.now() / 30_000);
-  const drift = hash(`${cameraId}:${epoch}`);
-
-  const tableAOccupied = (drift & 1) === 0;
-  const tableBOccupied = ((drift >> 1) & 1) === 0;
-  const tableCOccupied = ((drift >> 2) & 1) === 1;
-  const staffPresent = ((drift >> 3) & 1) === 1;
-
-  const conf = (base: number, salt: number) =>
-    clamp(base + ((seed ^ salt ^ drift) % 9) / 100, 0.72, 0.97);
-
-  const points: AiPoint[] = [];
-
-  // Table A (left) — people seated at table
-  points.push({
-    id: `${cameraId.slice(0, 8)}_table_a`,
-    label: tableAOccupied ? "Table 1 · occupied" : "Table 1 · empty",
-    kind: "table",
-    confidence: conf(0.9, 11),
-    x: 0.06,
-    y: 0.48,
-    w: 0.28,
-    h: 0.38,
-  });
-  if (tableAOccupied) {
-    points.push({
-      id: `${cameraId.slice(0, 8)}_person_a1`,
-      label: "Person at table",
-      kind: "person",
-      confidence: conf(0.88, 21),
-      x: 0.09,
-      y: 0.36,
-      w: 0.11,
-      h: 0.28,
-    });
-    points.push({
-      id: `${cameraId.slice(0, 8)}_person_a2`,
-      label: "Person at table",
-      kind: "person",
-      confidence: conf(0.86, 31),
-      x: 0.2,
-      y: 0.38,
-      w: 0.11,
-      h: 0.26,
-    });
-  }
-
-  // Table B (center) — main dining focus
-  points.push({
-    id: `${cameraId.slice(0, 8)}_table_b`,
-    label: tableBOccupied ? "Table 2 · occupied" : "Table 2 · empty",
-    kind: "table",
-    confidence: conf(0.92, 41),
-    x: 0.38,
-    y: 0.46,
-    w: 0.28,
-    h: 0.4,
-  });
-  if (tableBOccupied) {
-    points.push({
-      id: `${cameraId.slice(0, 8)}_person_b1`,
+/** Wider floor plan for real multi-table deployments (not the café demo clip). */
+function diningFloorPoints(cameraId: string): AiPoint[] {
+  const id = cameraId.slice(0, 8);
+  return [
+    {
+      id: `${id}_table_1`,
+      label: "Table 1 · occupied",
+      kind: "table",
+      confidence: 0.9,
+      x: 0.08,
+      y: 0.52,
+      w: 0.36,
+      h: 0.4,
+    },
+    {
+      id: `${id}_person_1a`,
       label: "Person seated",
       kind: "person",
-      confidence: conf(0.91, 51),
-      x: 0.42,
-      y: 0.32,
-      w: 0.12,
-      h: 0.3,
-    });
-    points.push({
-      id: `${cameraId.slice(0, 8)}_person_b2`,
+      confidence: 0.88,
+      x: 0.1,
+      y: 0.22,
+      w: 0.16,
+      h: 0.42,
+    },
+    {
+      id: `${id}_person_1b`,
       label: "Person seated",
       kind: "person",
-      confidence: conf(0.89, 61),
-      x: 0.54,
-      y: 0.34,
-      w: 0.11,
-      h: 0.28,
-    });
-  }
+      confidence: 0.86,
+      x: 0.26,
+      y: 0.24,
+      w: 0.15,
+      h: 0.4,
+    },
+    {
+      id: `${id}_table_2`,
+      label: "Table 2 · empty",
+      kind: "table",
+      confidence: 0.84,
+      x: 0.58,
+      y: 0.55,
+      w: 0.32,
+      h: 0.36,
+    },
+  ];
+}
 
-  // Table C (right)
-  points.push({
-    id: `${cameraId.slice(0, 8)}_table_c`,
-    label: tableCOccupied ? "Table 3 · occupied" : "Table 3 · empty",
-    kind: "table",
-    confidence: conf(0.87, 71),
-    x: 0.7,
-    y: 0.5,
-    w: 0.24,
-    h: 0.34,
-  });
-  if (tableCOccupied) {
-    points.push({
-      id: `${cameraId.slice(0, 8)}_person_c1`,
-      label: "Person at table",
-      kind: "person",
-      confidence: conf(0.84, 81),
-      x: 0.76,
-      y: 0.4,
-      w: 0.12,
-      h: 0.26,
-    });
+export function resolveAiScene(playUrl: string | null | undefined): AiScene {
+  const u = (playUrl ?? "").toLowerCase();
+  // Default demo clip + typical café couple stock
+  if (
+    !u ||
+    u.includes("mixkit.co/videos/4879") ||
+    u.includes("4879-1080") ||
+    u.includes("4879-720") ||
+    u.includes("cafe") ||
+    u.includes("couple")
+  ) {
+    return "cafe_couple";
   }
+  return "dining_floor";
+}
 
-  if (staffPresent) {
-    points.push({
-      id: `${cameraId.slice(0, 8)}_staff`,
-      label: "Staff on floor",
-      kind: "person",
-      confidence: conf(0.8, 91),
-      x: 0.3,
-      y: 0.18,
-      w: 0.09,
-      h: 0.22,
-    });
-  }
-
-  return points;
+export function generateAiPoints(
+  cameraId: string,
+  _count = 4,
+  scene: AiScene = "cafe_couple",
+): AiPoint[] {
+  const points = scene === "dining_floor" ? diningFloorPoints(cameraId) : cafeCouplePoints(cameraId);
+  return points.map((p) => ({
+    ...p,
+    x: clamp(p.x),
+    y: clamp(p.y),
+    w: clamp(p.w),
+    h: clamp(p.h),
+    confidence: clamp(p.confidence, 0.5, 0.99),
+  }));
 }
 
 export function classifyStream(streamUrl: string | null | undefined): {

@@ -15,6 +15,7 @@ import {
   DEMO_BROWSER_FEED,
   classifyStream,
   generateAiPoints,
+  resolveAiScene,
 } from "./aiDetections";
 import { JsonStore } from "./db";
 import type { Camera, EdgeDevice, Integration, JwtPayload, User } from "./types";
@@ -530,16 +531,19 @@ export function createAicamApp(): Router {
     const classified = classifyStream(previewMeta || camera.streamUrl);
     const usesDemo = classified.mode === "rtsp" || classified.mode === "none";
     const playUrl = usesDemo ? DEMO_BROWSER_FEED : classified.playUrl;
-    const aiPoints = camera.enabled ? generateAiPoints(camera.id) : [];
+    const scene = resolveAiScene(playUrl);
+    const aiPoints = camera.enabled ? generateAiPoints(camera.id, 4, scene) : [];
     return {
       camera: publicCamera(camera),
       playback: {
         mode: usesDemo ? ("demo" as const) : classified.mode,
         playUrl,
         sourceUrl: camera.streamUrl,
-        note: usesDemo
-          ? "RTSP cannot play in the browser — demo dining feed with stable table/person AI points. Upload a temp video or set Preview URL for your own clip."
-          : "Browser preview with stable dining AI points (people + table occupancy).",
+        scene,
+        note:
+          scene === "cafe_couple"
+            ? "Café table scene: 2 people + 1 occupied table (calibrated boxes)."
+            : "Dining floor scene: table occupancy points.",
       },
       aiPoints,
       generatedAt: nowIso(),
@@ -557,9 +561,16 @@ export function createAicamApp(): Router {
     const orgId = auth(req).user!.organizationId;
     const camera = findOrgCamera(req, orgId);
     if (!camera) return res.status(404).json({ message: "Camera not found" });
+    const previewMeta =
+      typeof camera.metadata?.previewUrl === "string" ? camera.metadata.previewUrl : null;
+    const classified = classifyStream(previewMeta || camera.streamUrl);
+    const playUrl =
+      classified.mode === "rtsp" || classified.mode === "none" ? DEMO_BROWSER_FEED : classified.playUrl;
+    const scene = resolveAiScene(playUrl);
     res.json({
       cameraId: camera.id,
-      aiPoints: camera.enabled ? generateAiPoints(camera.id) : [],
+      scene,
+      aiPoints: camera.enabled ? generateAiPoints(camera.id, 4, scene) : [],
       generatedAt: nowIso(),
     });
   });
@@ -568,7 +579,13 @@ export function createAicamApp(): Router {
     const orgId = auth(req).user!.organizationId;
     const camera = findOrgCamera(req, orgId);
     if (!camera) return res.status(404).json({ message: "Camera not found" });
-    const aiPoints = generateAiPoints(camera.id, 6);
+    const previewMeta =
+      typeof camera.metadata?.previewUrl === "string" ? camera.metadata.previewUrl : null;
+    const classified = classifyStream(previewMeta || camera.streamUrl);
+    const playUrl =
+      classified.mode === "rtsp" || classified.mode === "none" ? DEMO_BROWSER_FEED : classified.playUrl;
+    const scene = resolveAiScene(playUrl);
+    const aiPoints = generateAiPoints(camera.id, 4, scene);
     const branch = store.snapshot.branches.find((b) => b.id === camera.branchId);
     const event = {
       id: randomUUID(),
