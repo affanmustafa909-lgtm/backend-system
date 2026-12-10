@@ -28,7 +28,7 @@ const registerOrgSchema = z.object({
   branchName: z.string().min(1).max(120).default("Main"),
 });
 const cameraInputSchema = z.object({
-  branchId: z.string().uuid(),
+  branchId: z.string().uuid().optional().nullable(),
   name: z.string().min(1).max(120),
   brand: z.enum(CAMERA_BRANDS).default("generic"),
   protocol: z.enum(["onvif", "rtsp", "vendor_api", "manual"]).default("rtsp"),
@@ -44,7 +44,7 @@ const cameraInputSchema = z.object({
   previewUrl: z.string().max(2000).optional().nullable(),
 });
 const deviceInputSchema = z.object({
-  branchId: z.string().uuid(),
+  branchId: z.string().uuid().optional().nullable(),
   name: z.string().min(1).max(120),
   hostname: z.string().max(255).optional().nullable(),
   localIp: z.string().max(64).optional().nullable(),
@@ -162,6 +162,70 @@ export function createAicamApp(): Router {
   };
   const obfuscateSecret = (plain: string) => Buffer.from(plain, "utf8").toString("base64");
 
+  /** Ephemeral Railway disk can wipe JsonStore while JWTs remain valid — restore org/branch/user. */
+  function ensureWorkspaceFromJwt(jwt: JwtPayload): { branchId: string } {
+    const createdAt = nowIso();
+    let branchId = "";
+    store.update((db) => {
+      if (!db.organizations.some((o) => o.id === jwt.organizationId)) {
+        db.organizations.push({
+          id: jwt.organizationId,
+          name: `${jwt.name || "AI Cam"} Org`,
+          countryCode: "PK",
+          createdAt,
+        });
+      }
+      let branch = db.branches.find((b) => b.organizationId === jwt.organizationId);
+      if (!branch) {
+        branch = {
+          id: randomUUID(),
+          organizationId: jwt.organizationId,
+          code: "MAIN",
+          name: "Main",
+          createdAt,
+        };
+        db.branches.push(branch);
+      }
+      branchId = branch.id;
+      if (!db.users.some((u) => u.id === jwt.sub)) {
+        const email = jwt.email.trim().toLowerCase();
+        if (!db.users.some((u) => u.email === email)) {
+          db.users.push({
+            id: jwt.sub,
+            organizationId: jwt.organizationId,
+            name: jwt.name || "Admin",
+            email,
+            passwordHash: "", // restored shell — password login needs re-register if wiped
+            role: jwt.role,
+            branchScope: "all",
+            active: true,
+            createdAt,
+          });
+        }
+      }
+    });
+    return { branchId };
+  }
+
+  function resolveBranchId(orgId: string, requested?: string | null): string {
+    const branches = store.snapshot.branches.filter((b) => b.organizationId === orgId);
+    if (requested && branches.some((b) => b.id === requested)) return requested;
+    if (branches[0]) return branches[0].id;
+    // Should not happen after ensureWorkspaceFromJwt, but create one if needed.
+    const createdAt = nowIso();
+    const id = randomUUID();
+    store.update((db) => {
+      db.branches.push({
+        id,
+        organizationId: orgId,
+        code: "MAIN",
+        name: "Main",
+        createdAt,
+      });
+    });
+    return id;
+  }
+
   const requireAuth: RequestHandler = (req, res, next) => {
     const areq = req as AuthedRequest;
     const header = areq.headers.authorization ?? "";
@@ -172,6 +236,7 @@ export function createAicamApp(): Router {
     }
     try {
       areq.user = verifyAccessToken(token, secret);
+      ensureWorkspaceFromJwt(areq.user);
       next();
     } catch {
       res.status(401).json({ message: "Invalid or expired token" });
@@ -283,12 +348,15 @@ export function createAicamApp(): Router {
   });
 
   router.get("/v1/auth/me", requireAuth, (req, res) => {
-    const user = store.snapshot.users.find((u) => u.id === auth(req).user!.sub);
-    if (!user) return res.status(401).json({ message: "User not found" });
+    const jwt = auth(req).user!;
+    ensureWorkspaceFromJwt(jwt);
+    let user = store.snapshot.users.find((u) => u.id === jwt.sub);
+    if (!user) user = store.snapshot.users.find((u) => u.email === jwt.email.trim().toLowerCase());
+    if (!user) return res.status(401).json({ message: "User not found — sign in again" });
     res.json({
       user: publicUser(user),
-      organization: store.snapshot.organizations.find((o) => o.id === user.organizationId),
-      branches: store.snapshot.branches.filter((b) => b.organizationId === user.organizationId),
+      organization: store.snapshot.organizations.find((o) => o.id === user!.organizationId),
+      branches: store.snapshot.branches.filter((b) => b.organizationId === user!.organizationId),
     });
   });
 
@@ -336,11 +404,12 @@ export function createAicamApp(): Router {
   router.post("/v1/cameras", requireAuth, requireRole(canOperate), async (req, res) => {
     const parsed = cameraInputSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
-    const orgId = auth(req).user!.organizationId;
-    const branch = store.snapshot.branches.find(
-      (b) => b.id === parsed.data.branchId && b.organizationId === orgId,
-    );
-    if (!branch) return res.status(400).json({ message: "Invalid branchId" });
+    const jwt = auth(req).user!;
+    ensureWorkspaceFromJwt(jwt);
+    const orgId = jwt.organizationId;
+    const branchId = resolveBranchId(orgId, parsed.data.branchId);
+    const branch = store.snapshot.branches.find((b) => b.id === branchId && b.organizationId === orgId);
+    if (!branch) return res.status(400).json({ message: "Could not resolve a branch for this organization" });
     const adapter = brandAdapters[parsed.data.brand];
     const probe = await adapter.probe({
       host: parsed.data.host,
@@ -491,11 +560,12 @@ export function createAicamApp(): Router {
   router.post("/v1/devices", requireAuth, requireRole(canManage), (req, res) => {
     const parsed = deviceInputSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
-    const orgId = auth(req).user!.organizationId;
-    const branch = store.snapshot.branches.find(
-      (b) => b.id === parsed.data.branchId && b.organizationId === orgId,
-    );
-    if (!branch) return res.status(400).json({ message: "Invalid branchId" });
+    const jwt = auth(req).user!;
+    ensureWorkspaceFromJwt(jwt);
+    const orgId = jwt.organizationId;
+    const branchId = resolveBranchId(orgId, parsed.data.branchId);
+    const branch = store.snapshot.branches.find((b) => b.id === branchId && b.organizationId === orgId);
+    if (!branch) return res.status(400).json({ message: "Could not resolve a branch for this organization" });
     const device: EdgeDevice = {
       id: randomUUID(),
       organizationId: orgId,
