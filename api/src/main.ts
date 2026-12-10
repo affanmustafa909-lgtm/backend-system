@@ -130,6 +130,12 @@ async function bootstrap(): Promise<void> {
 
   applyEarlyCors(expressApp);
 
+  // Parse JSON once for the shared Express app (Nest bodyParser disabled below).
+  // Mounting express.json() only under /aicam previously left Nest routes with an empty body,
+  // so login always failed Zod as "Invalid email or password format".
+  expressApp.use(express.json({ limit: "2mb" }));
+  expressApp.use(express.urlencoded({ extended: true, limit: "2mb" }));
+
   expressApp.get("/health", (_req, res) => {
     res.status(200).json({
       status: "ok",
@@ -141,7 +147,7 @@ async function bootstrap(): Promise<void> {
   });
 
   // Independent AI Camera product API (separate auth/DB) — available before Nest is ready.
-  expressApp.use("/aicam", express.json({ limit: "1mb" }), createAicamApp());
+  expressApp.use("/aicam", createAicamApp());
   console.log("[api] AI Camera Monitoring API mounted at /aicam");
 
   // While Nest is still loading, answer other routes with a clear 503 (same Express
@@ -173,7 +179,7 @@ async function bootstrap(): Promise<void> {
     const app = await NestFactory.create<NestExpressApplication>(
       AppModule,
       new ExpressAdapter(expressApp),
-      { bufferLogs: true },
+      { bufferLogs: true, bodyParser: false },
     );
     console.log("[api] NestFactory.create done — applying middleware…");
     app.useGlobalFilters(new ZodExceptionFilter());

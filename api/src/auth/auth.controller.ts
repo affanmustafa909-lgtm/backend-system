@@ -33,6 +33,16 @@ export class AuthController {
   async login(@Body() body: unknown) {
     const parsed = loginRequestSchema.safeParse(body);
     if (!parsed.success) {
+      const emailIssue = parsed.error.issues.find((i) => i.path[0] === "email");
+      const passwordIssue = parsed.error.issues.find((i) => i.path[0] === "password");
+      if (emailIssue) throw new BadRequestException("Enter a valid email address.");
+      if (passwordIssue) {
+        throw new BadRequestException(
+          passwordIssue.code === "too_small"
+            ? "Password must be at least 8 characters."
+            : "Enter a valid password.",
+        );
+      }
       throw new BadRequestException("Invalid email or password format");
     }
     return this.auth.login(parsed.data.email, parsed.data.password);
