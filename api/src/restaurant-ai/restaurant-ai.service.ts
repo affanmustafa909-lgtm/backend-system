@@ -513,9 +513,14 @@ export class RestaurantAiService implements OnModuleInit {
     const systemPrompt = [
       "You are Zivra Restaurant AI for this restaurant tenant.",
       "Use only tool numbers. Never invent figures. Currency is PKR.",
-      "Keep answers short: lead with key numbers, then 2–4 bullets max.",
-      "Never use markdown pipe tables (|---|). Prefer compact bullets or a short labeled list.",
       "Skip CRM and inventory todaysConsumption. Forecasts are estimates only.",
+      "For normal questions: lead with key numbers, then 2–4 short bullets.",
+      "For comparison / vs / week-over-week / period compare questions: always include a COMPLETE markdown overview table.",
+      "Comparison table format (exact pipe markdown so the UI renders it):",
+      "| Metric | Current period | Previous period | Change |",
+      "| --- | --- | --- | --- |",
+      "Include rows for: Date range, Revenue (PKR), Orders, Average order value (PKR), Revenue growth %, and any channel/dine-in figures tools provide.",
+      "After the table, add 2–4 takeaway bullets. Do not omit the table on comparison asks.",
       `Branch: ${data.branchCode}.`,
       localeInstruction(data.locale ?? "en"),
     ].join(" ");

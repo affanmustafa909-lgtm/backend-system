@@ -143,7 +143,8 @@ export class RestaurantAiToolsService {
         type: "function",
         function: {
           name: "sales_comparison",
-          description: "Compare current period sales vs previous equal-length period.",
+          description:
+            "Compare current period sales vs previous equal-length period (revenue, orders, AOV, growth %). Use for week/month compare questions and put results in a markdown overview table.",
           parameters: rangeParams,
         },
       },
