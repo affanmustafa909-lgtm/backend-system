@@ -36,6 +36,21 @@ function isMissingRelationError(err: unknown): boolean {
   return /pops_ai_(conversations|messages)/i.test(msg) && /does not exist/i.test(msg);
 }
 
+function localeInstruction(locale: string): string {
+  switch (locale) {
+    case "ur":
+      return "Reply in Urdu (nastaliq-friendly plain text). Keep numbers and currency labels as PKR digits.";
+    case "ar":
+      return "Reply in Arabic. Keep numbers and currency labels as PKR digits.";
+    case "fr":
+      return "Reply in French. Keep numbers and currency labels as PKR digits.";
+    case "de":
+      return "Reply in German. Keep numbers and currency labels as PKR digits.";
+    default:
+      return "Reply in English.";
+  }
+}
+
 function pktToday(): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Karachi",
@@ -169,7 +184,7 @@ export class RestaurantAiService implements OnModuleInit {
       tools: this.tools.listToolNames(user.permissions ?? []),
       voice: {
         mode: "browser_web_speech" as const,
-        languages: ["en-US", "ur-PK"],
+        languages: ["en-US", "ur-PK", "ar-SA", "fr-FR", "de-DE"],
       },
     };
   }
@@ -501,7 +516,8 @@ export class RestaurantAiService implements OnModuleInit {
       "Keep answers short: lead with key numbers, then 2–4 bullets max.",
       "Never use markdown pipe tables (|---|). Prefer compact bullets or a short labeled list.",
       "Skip CRM and inventory todaysConsumption. Forecasts are estimates only.",
-      `Branch: ${data.branchCode}. Locale: ${data.locale ?? "en"}.`,
+      `Branch: ${data.branchCode}.`,
+      localeInstruction(data.locale ?? "en"),
     ].join(" ");
 
     const messages: OpenAiChatMessage[] = [

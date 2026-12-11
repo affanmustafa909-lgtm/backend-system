@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const restaurantAiLocaleSchema = z.enum(["en", "ur"]);
+export const restaurantAiLocaleSchema = z.enum(["en", "ur", "ar", "fr", "de"]);
 export type RestaurantAiLocale = z.infer<typeof restaurantAiLocaleSchema>;
 
 export const restaurantAiChatRequestSchema = z.object({
