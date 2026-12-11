@@ -33,6 +33,9 @@ const FACTORY_SCHEMA_FILES = [
 /** Taqreeb hall / booking DDL. */
 const TAQREEB_SCHEMA_FILES = ["ensure_taqreeb_tables.sql"];
 
+/** Restaurant AI conversations DDL. */
+const RESTAURANT_AI_SCHEMA_FILES = ["ensure_restaurant_ai_tables.sql"];
+
 const STATEMENTS = [
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_set_password text`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc text`,
@@ -1841,6 +1844,20 @@ function loadTaqreebSchemaSql(appRoot) {
   return chunks;
 }
 
+function loadRestaurantAiSchemaSql(appRoot) {
+  const sqlDir = join(appRoot, "packages", "database-pg", "sql");
+  const chunks = [];
+  for (const file of RESTAURANT_AI_SCHEMA_FILES) {
+    const path = join(sqlDir, file);
+    if (!existsSync(path)) {
+      console.warn(`[ensure-schema] restaurant-ai SQL missing: ${path}`);
+      continue;
+    }
+    chunks.push(`-- ${file}\n${readFileSync(path, "utf8")}`);
+  }
+  return chunks;
+}
+
 export function ensureCriticalSchema() {
   const databaseUrl = process.env.DATABASE_URL?.trim();
   if (!databaseUrl) {
@@ -1856,6 +1873,7 @@ export function ensureCriticalSchema() {
   const embroiderySqlChunks = loadEmbroiderySchemaSql(appRoot);
   const factorySqlChunks = loadFactorySchemaSql(appRoot);
   const taqreebSqlChunks = loadTaqreebSchemaSql(appRoot);
+  const restaurantAiSqlChunks = loadRestaurantAiSchemaSql(appRoot);
 
   const runner = `
 const { Client } = require("pg");
@@ -1864,6 +1882,7 @@ const educationChunks = ${JSON.stringify(educationSqlChunks)};
 const embroideryChunks = ${JSON.stringify(embroiderySqlChunks)};
 const factoryChunks = ${JSON.stringify(factorySqlChunks)};
 const taqreebChunks = ${JSON.stringify(taqreebSqlChunks)};
+const restaurantAiChunks = ${JSON.stringify(restaurantAiSqlChunks)};
 function stripSsl(raw) {
   try {
     const url = new URL(raw);
@@ -1985,6 +2004,15 @@ function stripSsl(raw) {
       } catch (err) {
         console.warn("[ensure-schema] taqreeb skip:", err && err.message ? err.message : err);
       }
+    }
+  }
+
+  for (const chunk of restaurantAiChunks) {
+    try {
+      await client.query(chunk);
+      console.log("[ensure-schema] OK: restaurant-ai schema chunk", chunk.slice(0, 40).replace(/\\n/g, " "));
+    } catch (err) {
+      console.warn("[ensure-schema] restaurant-ai skip:", err && err.message ? err.message : err);
     }
   }
   await client.end();

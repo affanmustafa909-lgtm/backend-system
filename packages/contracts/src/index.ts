@@ -31,4 +31,5 @@ export * from "./printing";
 export * from "./reports";
 export * from "./tax-authority";
 export * from "./ai-camera";
+export * from "./restaurant-ai";
 export * from "./users";

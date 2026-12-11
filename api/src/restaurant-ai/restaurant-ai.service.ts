@@ -1,0 +1,541 @@
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+} from "@nestjs/common";
+import {
+  restaurantAiChatRequestSchema,
+  restaurantAiCreateConversationSchema,
+  type RestaurantAiChatRequest,
+  type RestaurantAiCreateConversation,
+  type RestaurantAiInsights,
+  type RestaurantAiInsightCard,
+} from "@platform/contracts";
+import {
+  popsAiConversations,
+  popsAiMessages,
+  popsBranches,
+  type PlatformPgDb,
+} from "@platform/database-pg";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { DRIZZLE } from "../drizzle/drizzle.tokens";
+import type { AccessJwtPayload } from "../auth/jwt.types";
+import { PlatformService } from "../platform/platform.service";
+import { chatCompletions, type OpenAiChatMessage } from "./openai-chat.client";
+import { RestaurantAiToolsService, type ToolResult } from "./restaurant-ai-tools.service";
+
+const MAX_TOOL_ROUNDS = 3;
+const HISTORY_LIMIT = 20;
+
+function pktToday(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Karachi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function addDaysKey(key: string, days: number): string {
+  const [y, m, d] = key.split("-").map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function hasPerm(permissions: string[], ...needed: string[]): boolean {
+  if (permissions.includes("*")) return true;
+  return needed.some((p) => permissions.includes(p));
+}
+
+@Injectable()
+export class RestaurantAiService {
+  constructor(
+    @Inject(DRIZZLE) private readonly db: PlatformPgDb,
+    private readonly tools: RestaurantAiToolsService,
+    private readonly platform: PlatformService,
+  ) {}
+
+  async getStatus(user: AccessJwtPayload) {
+    const cfg = await this.platform.resolveOpenAiConfig();
+    return {
+      openaiConfigured: cfg.configured && cfg.enabled,
+      openaiEnabled: cfg.enabled,
+      provider: cfg.provider,
+      model: cfg.model,
+      configSource: cfg.source,
+      tools: this.tools.listToolNames(user.permissions ?? []),
+      voice: {
+        mode: "browser_web_speech" as const,
+        languages: ["en-US", "ur-PK"],
+      },
+    };
+  }
+
+  async getInsights(
+    user: AccessJwtPayload,
+    branchCode: string,
+    query: { from?: string; to?: string } = {},
+  ): Promise<RestaurantAiInsights> {
+    const organizationId = user.organizationId;
+    await this.resolveBranch(organizationId, branchCode, user.branchScope);
+
+    const to = query.to?.trim() || pktToday();
+    const from = query.from?.trim() || addDaysKey(to, -6);
+    const ctx = {
+      organizationId,
+      branchCode,
+      permissions: user.permissions ?? [],
+      from,
+      to,
+    };
+
+    const cards: RestaurantAiInsightCard[] = [];
+    const limitations: string[] = [];
+    const recommendations: string[] = [];
+
+    const sales = await this.tools.execute("sales_summary", { from, to }, ctx);
+    const compare = await this.tools.execute("sales_comparison", { from, to }, ctx);
+    const products = await this.tools.execute("product_performance", { from, to }, ctx);
+    const forecast = await this.tools.execute("sales_forecast", {}, ctx);
+
+    limitations.push(...sales.limitations, ...compare.limitations, ...forecast.limitations);
+
+    const growth = Number((compare.facts as { revenueGrowthPct?: number }).revenueGrowthPct ?? 0);
+    const revenue = Number((sales.facts as { revenuePkr?: number }).revenuePkr ?? 0);
+    const orders = Number((sales.facts as { orderCount?: number }).orderCount ?? 0);
+    const aov = Number((sales.facts as { averageOrderValuePkr?: number }).averageOrderValuePkr ?? 0);
+
+    cards.push({
+      id: "sales-pulse",
+      category: "sales",
+      title: "Sales pulse",
+      summary:
+        orders > 0
+          ? `Completed sales in range: PKR ${revenue.toLocaleString("en-PK")} across ${orders} orders (AOV PKR ${aov.toLocaleString("en-PK")}). Period vs prior window: ${growth >= 0 ? "+" : ""}${growth}%.`
+          : "No completed sales in the selected range yet.",
+      metricLabel: "Revenue (range)",
+      metricValue: `PKR ${revenue.toLocaleString("en-PK")}`,
+      severity: growth >= 5 ? "positive" : growth <= -5 ? "warning" : "info",
+      limitations: sales.limitations,
+    });
+
+    const top5 = Number((products.facts as { top5RevenueSharePct?: number }).top5RevenueSharePct ?? 0);
+    const topProducts = ((products.facts as { topProducts?: Array<{ label: string }> }).topProducts ?? [])
+      .slice(0, 3)
+      .map((p) => p.label);
+    cards.push({
+      id: "product-mix",
+      category: "sales",
+      title: "Product mix",
+      summary:
+        topProducts.length > 0
+          ? `Top items: ${topProducts.join(", ")}. Top five products contribute about ${top5}% of line revenue.`
+          : "No product line data in range.",
+      metricLabel: "Top-5 share",
+      metricValue: `${top5}%`,
+      severity: "info",
+      limitations: products.limitations,
+    });
+
+    let inventoryOk = false;
+    if (hasPerm(user.permissions ?? [], "pops.inventory.manage", "pops.users.manage", "pops.ai.assistant", "pops.read")) {
+      const inv = await this.tools.execute("inventory_status", {}, ctx);
+      inventoryOk = true;
+      limitations.push(...inv.limitations);
+      const low = Number((inv.facts as { lowStockItems?: number }).lowStockItems ?? 0);
+      const out = Number((inv.facts as { outOfStockItems?: number }).outOfStockItems ?? 0);
+      cards.push({
+        id: "inventory-alerts",
+        category: "inventory",
+        title: "Inventory alerts",
+        summary: `${low} low-stock and ${out} out-of-stock items. Daily consumption is omitted because the ERP field is not a verified metric.`,
+        metricLabel: "Low stock",
+        metricValue: String(low),
+        severity: out > 0 ? "critical" : low > 0 ? "warning" : "positive",
+        limitations: inv.limitations,
+      });
+      if (low > 0 || out > 0) {
+        recommendations.push("Review low/out-of-stock ingredients and raise a purchase order.");
+      }
+    }
+
+    let accountingOk = false;
+    if (hasPerm(user.permissions ?? [], "pops.accounting.manage", "pops.users.manage", "*")) {
+      const profit = await this.tools.execute("profit_overview", { from, to }, ctx);
+      accountingOk = profit.coverage !== "accounting_error";
+      limitations.push(...profit.limitations);
+      const pl = Number(
+        ((profit.facts as { accountingDashboard?: { profitLoss?: number } }).accountingDashboard
+          ?.profitLoss as number) ?? 0,
+      );
+      cards.push({
+        id: "profit-snapshot",
+        category: "profit",
+        title: "Profit snapshot",
+        summary: accountingOk
+          ? `Accounting month P&L (revenue − expenses): PKR ${pl.toLocaleString("en-PK")}. Food-cost % is only reliable when COGS/recipes exist.`
+          : "Accounting data unavailable for a verified profit insight.",
+        metricLabel: "Month P&L",
+        metricValue: `PKR ${pl.toLocaleString("en-PK")}`,
+        severity: pl >= 0 ? "positive" : "warning",
+        limitations: profit.limitations,
+      });
+    }
+
+    const kitchen = await this.tools.execute("kitchen_performance", {}, ctx);
+    limitations.push(...kitchen.limitations);
+    const delayed = Number((kitchen.facts as { delayedTicketsOver20Mins?: number }).delayedTicketsOver20Mins ?? 0);
+    const avgPrep = Number((kitchen.facts as { avgPrepMins?: number }).avgPrepMins ?? 0);
+    cards.push({
+      id: "kitchen-ops",
+      category: "operations",
+      title: "Kitchen pace",
+      summary: `Average ticket age ~${avgPrep} min; ${delayed} ticket(s) over 20 minutes (elapsed time heuristic).`,
+      metricLabel: "Avg prep (min)",
+      metricValue: String(avgPrep),
+      severity: delayed > 3 ? "warning" : "info",
+      limitations: kitchen.limitations,
+    });
+
+    const tomorrow = Number((forecast.facts as { tomorrowExpectedSalesPkr?: number }).tomorrowExpectedSalesPkr ?? 0);
+    const confidence = String((forecast.facts as { confidence?: string }).confidence ?? "low");
+    cards.push({
+      id: "demand-forecast",
+      category: "forecast",
+      title: "Demand forecast",
+      summary: `Tomorrow estimate ~PKR ${tomorrow.toLocaleString("en-PK")} (${confidence} confidence). Not a guarantee — based on trailing completed bills.`,
+      metricLabel: "Tomorrow (est.)",
+      metricValue: `PKR ${tomorrow.toLocaleString("en-PK")}`,
+      severity: "info",
+      limitations: forecast.limitations,
+    });
+
+    if (growth < -5) recommendations.push("Investigate the sales decline versus the prior period.");
+    if (delayed > 3) recommendations.push("Check kitchen backlog during peak hours.");
+
+    const overview =
+      orders > 0
+        ? `Branch ${branchCode}: PKR ${revenue.toLocaleString("en-PK")} in completed sales (${from} → ${to}), ${growth >= 0 ? "+" : ""}${growth}% vs prior window.`
+        : `Branch ${branchCode}: no completed sales in ${from} → ${to}. Insights will enrich as bills complete.`;
+
+    const cfg = await this.platform.resolveOpenAiConfig();
+    return {
+      branchCode,
+      from,
+      to,
+      openaiConfigured: cfg.configured && cfg.enabled,
+      overview,
+      cards,
+      recommendations,
+      limitations: [...new Set(limitations)].filter(Boolean),
+      dataAvailability: {
+        sales: orders > 0,
+        inventory: inventoryOk,
+        accounting: accountingOk,
+        kitchen: true,
+        crm: false,
+      },
+    };
+  }
+
+  async listConversations(user: AccessJwtPayload) {
+    const rows = await this.db
+      .select()
+      .from(popsAiConversations)
+      .where(
+        and(
+          eq(popsAiConversations.organizationId, user.organizationId),
+          eq(popsAiConversations.userId, user.sub),
+          isNull(popsAiConversations.deletedAt),
+        ),
+      )
+      .orderBy(desc(popsAiConversations.updatedAt))
+      .limit(50);
+
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      locale: r.locale,
+      branchId: r.branchId,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    }));
+  }
+
+  async getConversation(user: AccessJwtPayload, conversationId: string) {
+    const conv = await this.loadConversation(user, conversationId);
+    const messages = await this.db
+      .select()
+      .from(popsAiMessages)
+      .where(
+        and(
+          eq(popsAiMessages.conversationId, conv.id),
+          eq(popsAiMessages.organizationId, user.organizationId),
+        ),
+      )
+      .orderBy(asc(popsAiMessages.createdAt));
+
+    return {
+      id: conv.id,
+      title: conv.title,
+      locale: conv.locale,
+      branchId: conv.branchId,
+      createdAt: conv.createdAt.toISOString(),
+      updatedAt: conv.updatedAt.toISOString(),
+      messages: messages.map((m) => ({
+        id: m.id,
+        role: m.role as "user" | "assistant" | "system",
+        content: m.content,
+        createdAt: m.createdAt.toISOString(),
+        toolTrace: m.toolTraceJson ?? null,
+      })),
+    };
+  }
+
+  async createConversation(user: AccessJwtPayload, input: RestaurantAiCreateConversation) {
+    const data = restaurantAiCreateConversationSchema.parse(input);
+    let branchId: string | null = null;
+    if (data.branchCode) {
+      const branch = await this.resolveBranch(user.organizationId, data.branchCode, user.branchScope);
+      branchId = branch.id;
+    }
+    const [row] = await this.db
+      .insert(popsAiConversations)
+      .values({
+        organizationId: user.organizationId,
+        branchId,
+        userId: user.sub,
+        title: data.title?.trim() || "New conversation",
+        locale: data.locale ?? "en",
+      })
+      .returning();
+    if (!row) throw new BadRequestException("Could not create conversation");
+    return {
+      id: row.id,
+      title: row.title,
+      locale: row.locale,
+      branchId: row.branchId,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  }
+
+  async deleteConversation(user: AccessJwtPayload, conversationId: string) {
+    const conv = await this.loadConversation(user, conversationId);
+    await this.db
+      .update(popsAiConversations)
+      .set({ deletedAt: new Date(), updatedAt: new Date() })
+      .where(
+        and(
+          eq(popsAiConversations.id, conv.id),
+          eq(popsAiConversations.organizationId, user.organizationId),
+        ),
+      );
+    return { ok: true };
+  }
+
+  async chat(user: AccessJwtPayload, input: RestaurantAiChatRequest) {
+    const data = restaurantAiChatRequestSchema.parse(input);
+    await this.resolveBranch(user.organizationId, data.branchCode, user.branchScope);
+
+    const openAi = await this.platform.resolveOpenAiConfig();
+    if (!openAi.enabled) {
+      throw new ServiceUnavailableException(
+        "AI Assistant is disabled by Super Admin. Enable LLM under Super Admin → Settings → OpenAI / Restaurant AI.",
+      );
+    }
+    if (!openAi.configured || !openAi.apiKey) {
+      throw new ServiceUnavailableException(
+        `AI Assistant is awaiting configuration. Super Admin must set the ${openAi.provider} API key under Settings (or set the matching env key on the API host).`,
+      );
+    }
+
+    let conversationId = data.conversationId ?? null;
+    if (!conversationId) {
+      const created = await this.createConversation(user, {
+        branchCode: data.branchCode,
+        locale: data.locale,
+        title: data.message.slice(0, 80),
+      });
+      conversationId = created.id;
+    } else {
+      await this.loadConversation(user, conversationId);
+    }
+
+    await this.db.insert(popsAiMessages).values({
+      conversationId,
+      organizationId: user.organizationId,
+      role: "user",
+      content: data.message,
+    });
+
+    const historyRows = await this.db
+      .select()
+      .from(popsAiMessages)
+      .where(
+        and(
+          eq(popsAiMessages.conversationId, conversationId),
+          eq(popsAiMessages.organizationId, user.organizationId),
+        ),
+      )
+      .orderBy(desc(popsAiMessages.createdAt))
+      .limit(HISTORY_LIMIT);
+
+    const history = historyRows.reverse();
+    const toolDefs = this.tools.toolDefinitionsFor(user.permissions ?? []);
+    const systemPrompt = [
+      "You are Zivra Restaurant AI, a business analyst for this restaurant tenant.",
+      "Use only numbers returned by tools. Never invent financial figures.",
+      "If tools report limitations or missing data, state them clearly.",
+      "Currency is PKR unless tools say otherwise.",
+      "Do not discuss CRM loyalty/campaigns — that data is not verified in this ERP.",
+      "Do not use inventory todaysConsumption — it is not a verified metric.",
+      "Forecasts are estimates, not guarantees.",
+      `Branch code: ${data.branchCode}. Locale preference: ${data.locale ?? "en"}.`,
+      "Answer concisely with actionable insights.",
+    ].join(" ");
+
+    const messages: OpenAiChatMessage[] = [
+      { role: "system", content: systemPrompt },
+      ...history.map((m) => ({
+        role: m.role as "user" | "assistant" | "system",
+        content: m.content,
+      })),
+    ];
+
+    const toolTrace: Array<{ name: string; result: ToolResult }> = [];
+    const factsUsed: string[] = [];
+    const allLimitations: string[] = [];
+
+    let finalText = "";
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      const result = await chatCompletions({
+        apiKey: openAi.apiKey,
+        model: openAi.model,
+        baseUrl: openAi.baseUrl,
+        provider: openAi.provider,
+        messages,
+        tools: toolDefs.length > 0 ? toolDefs : undefined,
+      });
+
+      const toolCalls = result.message.tool_calls ?? [];
+      if (toolCalls.length === 0) {
+        finalText = result.message.content?.trim() || "I could not produce an answer from the available data.";
+        break;
+      }
+
+      messages.push({
+        role: "assistant",
+        content: result.message.content,
+        tool_calls: toolCalls,
+      });
+
+      for (const call of toolCalls) {
+        let args: Record<string, unknown> = {};
+        try {
+          args = JSON.parse(call.function.arguments || "{}") as Record<string, unknown>;
+        } catch {
+          args = {};
+        }
+        const toolResult = await this.tools.execute(call.function.name, args, {
+          organizationId: user.organizationId,
+          branchCode: data.branchCode,
+          permissions: user.permissions ?? [],
+        });
+        toolTrace.push({ name: call.function.name, result: toolResult });
+        factsUsed.push(call.function.name);
+        allLimitations.push(...toolResult.limitations);
+        messages.push({
+          role: "tool",
+          tool_call_id: call.id,
+          content: JSON.stringify(toolResult),
+        });
+      }
+    }
+
+    if (!finalText) {
+      const last = await chatCompletions({
+        apiKey: openAi.apiKey,
+        model: openAi.model,
+        baseUrl: openAi.baseUrl,
+        provider: openAi.provider,
+        messages,
+      });
+      finalText = last.message.content?.trim() || "Analysis complete, but no narrative was returned.";
+    }
+
+    const [assistantRow] = await this.db
+      .insert(popsAiMessages)
+      .values({
+        conversationId,
+        organizationId: user.organizationId,
+        role: "assistant",
+        content: finalText,
+        toolTraceJson: toolTrace.length ? toolTrace : null,
+      })
+      .returning();
+
+    await this.db
+      .update(popsAiConversations)
+      .set({
+        updatedAt: new Date(),
+        title: data.message.slice(0, 80),
+      })
+      .where(
+        and(
+          eq(popsAiConversations.id, conversationId),
+          eq(popsAiConversations.organizationId, user.organizationId),
+        ),
+      );
+
+    return {
+      conversationId,
+      message: {
+        id: assistantRow!.id,
+        role: "assistant" as const,
+        content: assistantRow!.content,
+        createdAt: assistantRow!.createdAt.toISOString(),
+        toolTrace: assistantRow!.toolTraceJson ?? null,
+      },
+      factsUsed: [...new Set(factsUsed)],
+      limitations: [...new Set(allLimitations)].filter(Boolean),
+      openaiConfigured: true,
+    };
+  }
+
+  private async loadConversation(user: AccessJwtPayload, conversationId: string) {
+    const rows = await this.db
+      .select()
+      .from(popsAiConversations)
+      .where(
+        and(
+          eq(popsAiConversations.id, conversationId),
+          eq(popsAiConversations.organizationId, user.organizationId),
+          eq(popsAiConversations.userId, user.sub),
+          isNull(popsAiConversations.deletedAt),
+        ),
+      )
+      .limit(1);
+    const conv = rows[0];
+    if (!conv) throw new NotFoundException("Conversation not found");
+    return conv;
+  }
+
+  private async resolveBranch(organizationId: string, branchCode: string, branchScope: string) {
+    const code = branchCode.trim();
+    if (branchScope && branchScope !== "all" && branchScope !== code) {
+      throw new BadRequestException("Branch is outside your assigned scope");
+    }
+    const rows = await this.db
+      .select()
+      .from(popsBranches)
+      .where(and(eq(popsBranches.organizationId, organizationId), eq(popsBranches.code, code)))
+      .limit(1);
+    const branch = rows[0];
+    if (!branch) throw new NotFoundException("Branch not found");
+    return branch;
+  }
+}

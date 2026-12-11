@@ -10,7 +10,13 @@ import {
 import { and, count, desc, eq, gte, lt, ne, sql } from "drizzle-orm";
 import {
   permissionsForPopsRole,
+  AI_LLM_PROVIDER_META,
+  OPENAI_API_KEY_CLEAR,
+  OPENAI_SETTINGS_KEYS,
   SYSTEM_TYPES,
+  defaultModelForProvider,
+  parseAiLlmProvider,
+  type AiLlmProvider,
   type Business,
   type CreateBusiness,
   type CreateLicencePayment,
@@ -55,6 +61,10 @@ import {
 } from "../lib/login-email";
 import { wipeBusinessTransactions } from "./business-reset.wipe";
 import { UsersService } from "../users/users.service";
+import {
+  provisionAicamWorkspace,
+  setAicamWorkspaceActive,
+} from "../aicam-standalone/provision";
 
 const LICENCE_TZ = "Asia/Karachi";
 
@@ -300,6 +310,17 @@ export class PlatformService {
       city: "Head Office",
     });
 
+    if (org.aiCameraMonitoringAllowed) {
+      this.syncAicamWorkspace({
+        organizationId: org.id,
+        organizationName: org.name,
+        adminName: input.adminName.trim(),
+        adminEmail: adminUser.email,
+        passwordHash,
+        active: true,
+      });
+    }
+
     return this.toBusiness(org, { adminEmail: adminUser.email, userCount: 1 });
   }
 
@@ -355,9 +376,92 @@ export class PlatformService {
       .returning();
 
     if (!updated) throw new NotFoundException("Business not found");
+
+    if (input.aiCameraMonitoringAllowed === true) {
+      await this.provisionAicamForBusiness(updated.id, updated.name);
+    } else if (input.aiCameraMonitoringAllowed === false) {
+      try {
+        setAicamWorkspaceActive(updated.id, false);
+      } catch (err) {
+        this.logger.warn(
+          `AI Camera deactivate failed for ${updated.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
     return this.toBusiness(updated, {
       adminEmail: existing.adminEmail ?? null,
       userCount: existing.userCount ?? 0,
+    });
+  }
+
+  /** Mirror ERP business admin into AI Camera JsonStore (same email/password). */
+  private syncAicamWorkspace(input: {
+    organizationId: string;
+    organizationName: string;
+    adminName: string;
+    adminEmail: string;
+    passwordHash: string;
+    active: boolean;
+  }): void {
+    try {
+      const result = provisionAicamWorkspace(input);
+      this.logger.log(
+        `AI Camera workspace synced for ${result.organizationId} (${result.adminEmail}) createdOrg=${result.createdOrg} createdUser=${result.createdUser} updatedUser=${result.updatedUser}`,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `AI Camera provision failed for ${input.organizationId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  private async provisionAicamForBusiness(
+    businessId: string,
+    organizationName: string,
+  ): Promise<void> {
+    const owners = await this.db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        passwordHash: users.passwordHash,
+        status: users.status,
+      })
+      .from(organizationMemberships)
+      .innerJoin(users, eq(users.id, organizationMemberships.userId))
+      .where(
+        and(
+          eq(organizationMemberships.organizationId, businessId),
+          sql`${organizationMemberships.role} in ('owner', 'admin')`,
+        ),
+      )
+      .limit(20);
+
+    const owner =
+      owners.find(
+        (a) =>
+          a.status !== "deleted" &&
+          !String(a.email ?? "")
+            .toLowerCase()
+            .endsWith("@deleted.local") &&
+          Boolean(a.passwordHash),
+      ) ?? null;
+
+    if (!owner?.email || !owner.passwordHash) {
+      this.logger.warn(
+        `AI Camera unlock: no business admin credentials found for ${businessId}`,
+      );
+      return;
+    }
+
+    this.syncAicamWorkspace({
+      organizationId: businessId,
+      organizationName,
+      adminName: owner.name || "Admin",
+      adminEmail: owner.email,
+      passwordHash: owner.passwordHash,
+      active: true,
     });
   }
 
@@ -1179,32 +1283,233 @@ export class PlatformService {
     for (const row of rows) {
       entries[row.key] = row.value;
     }
-    return { entries };
+    return { entries: this.redactOpenAiSettings(entries) };
+  }
+
+  /**
+   * Runtime LLM config for AI features (OpenAI / OpenRouter / Groq).
+   * Priority: Super Admin platform key for active provider → matching env var.
+   */
+  async resolveOpenAiConfig(): Promise<{
+    enabled: boolean;
+    configured: boolean;
+    provider: AiLlmProvider;
+    apiKey: string | null;
+    model: string;
+    baseUrl: string;
+    source: "platform" | "env" | "none";
+  }> {
+    const rows = await this.db.select().from(platformSettings);
+    const raw: Record<string, unknown> = {};
+    for (const row of rows) raw[row.key] = row.value;
+
+    const enabledRaw = raw[OPENAI_SETTINGS_KEYS.enabled];
+    const enabled =
+      enabledRaw === undefined || enabledRaw === null
+        ? true
+        : enabledRaw === true ||
+          enabledRaw === "true" ||
+          enabledRaw === 1 ||
+          enabledRaw === "1";
+
+    const provider = parseAiLlmProvider(raw[OPENAI_SETTINGS_KEYS.provider]);
+    const meta = AI_LLM_PROVIDER_META[provider];
+    const platformModel =
+      typeof raw[OPENAI_SETTINGS_KEYS.model] === "string"
+        ? String(raw[OPENAI_SETTINGS_KEYS.model]).trim()
+        : "";
+    const platformKey = this.readProviderKey(raw, provider);
+    const envKey = this.readProviderEnvKey(provider);
+    const envModel = process.env.OPENAI_MODEL?.trim() || "";
+    const model = platformModel || envModel || defaultModelForProvider(provider);
+
+    if (!enabled) {
+      return {
+        enabled: false,
+        configured: false,
+        provider,
+        apiKey: null,
+        model,
+        baseUrl: meta.baseUrl,
+        source: "none",
+      };
+    }
+
+    if (platformKey) {
+      return {
+        enabled: true,
+        configured: true,
+        provider,
+        apiKey: platformKey,
+        model,
+        baseUrl: meta.baseUrl,
+        source: "platform",
+      };
+    }
+
+    if (envKey) {
+      return {
+        enabled: true,
+        configured: true,
+        provider,
+        apiKey: envKey,
+        model,
+        baseUrl: meta.baseUrl,
+        source: "env",
+      };
+    }
+
+    return {
+      enabled: true,
+      configured: false,
+      provider,
+      apiKey: null,
+      model,
+      baseUrl: meta.baseUrl,
+      source: "none",
+    };
   }
 
   async updateSettings(
     actor: AccessJwtPayload,
     input: UpdatePlatformSettings,
   ): Promise<{ entries: Record<string, unknown> }> {
+    const secretKeys = new Set<string>([
+      OPENAI_SETTINGS_KEYS.apiKey,
+      OPENAI_SETTINGS_KEYS.openrouterApiKey,
+      OPENAI_SETTINGS_KEYS.groqApiKey,
+    ]);
+    const hintKeys = new Set<string>([
+      OPENAI_SETTINGS_KEYS.apiKeyHint,
+      OPENAI_SETTINGS_KEYS.apiKeyConfigured,
+      OPENAI_SETTINGS_KEYS.openrouterApiKeyHint,
+      OPENAI_SETTINGS_KEYS.openrouterApiKeyConfigured,
+      OPENAI_SETTINGS_KEYS.groqApiKeyHint,
+      OPENAI_SETTINGS_KEYS.groqApiKeyConfigured,
+      "openai_env_fallback",
+      "openrouter_env_fallback",
+      "groq_env_fallback",
+    ]);
+
     for (const [key, value] of Object.entries(input.entries)) {
+      if (hintKeys.has(key)) continue;
+
+      let nextValue: unknown = value;
+      if (secretKeys.has(key)) {
+        const raw = typeof value === "string" ? value.trim() : "";
+        if (!raw || this.looksLikeMaskedApiKey(raw)) {
+          continue;
+        }
+        if (raw === OPENAI_API_KEY_CLEAR) {
+          nextValue = "";
+        }
+      }
+
+      if (key === OPENAI_SETTINGS_KEYS.enabled) {
+        nextValue = value === true || value === "true" || value === 1 || value === "1";
+      }
+
+      if (key === OPENAI_SETTINGS_KEYS.provider) {
+        nextValue = parseAiLlmProvider(value);
+      }
+
+      if (key === OPENAI_SETTINGS_KEYS.model && typeof value === "string") {
+        const provider = parseAiLlmProvider(
+          typeof input.entries[OPENAI_SETTINGS_KEYS.provider] !== "undefined"
+            ? input.entries[OPENAI_SETTINGS_KEYS.provider]
+            : "openai",
+        );
+        nextValue = value.trim() || defaultModelForProvider(provider);
+      }
+
       await this.db
         .insert(platformSettings)
         .values({
           key,
-          value,
+          value: nextValue,
           updatedBy: actor.sub,
           updatedAt: new Date(),
         })
         .onConflictDoUpdate({
           target: platformSettings.key,
           set: {
-            value,
+            value: nextValue,
             updatedBy: actor.sub,
             updatedAt: new Date(),
           },
         });
     }
     return this.getSettings();
+  }
+
+  private readProviderKey(raw: Record<string, unknown>, provider: AiLlmProvider): string {
+    const keyName =
+      provider === "openrouter"
+        ? OPENAI_SETTINGS_KEYS.openrouterApiKey
+        : provider === "groq"
+          ? OPENAI_SETTINGS_KEYS.groqApiKey
+          : OPENAI_SETTINGS_KEYS.apiKey;
+    return typeof raw[keyName] === "string" ? String(raw[keyName]).trim() : "";
+  }
+
+  private readProviderEnvKey(provider: AiLlmProvider): string {
+    const meta = AI_LLM_PROVIDER_META[provider];
+    return process.env[meta.keyEnv]?.trim() || "";
+  }
+
+  private redactOpenAiSettings(entries: Record<string, unknown>): Record<string, unknown> {
+    const out = { ...entries };
+    const provider = parseAiLlmProvider(out[OPENAI_SETTINGS_KEYS.provider]);
+    out[OPENAI_SETTINGS_KEYS.provider] = provider;
+
+    this.redactSecretField(out, OPENAI_SETTINGS_KEYS.apiKey, OPENAI_SETTINGS_KEYS.apiKeyHint, OPENAI_SETTINGS_KEYS.apiKeyConfigured);
+    this.redactSecretField(
+      out,
+      OPENAI_SETTINGS_KEYS.openrouterApiKey,
+      OPENAI_SETTINGS_KEYS.openrouterApiKeyHint,
+      OPENAI_SETTINGS_KEYS.openrouterApiKeyConfigured,
+    );
+    this.redactSecretField(
+      out,
+      OPENAI_SETTINGS_KEYS.groqApiKey,
+      OPENAI_SETTINGS_KEYS.groqApiKeyHint,
+      OPENAI_SETTINGS_KEYS.groqApiKeyConfigured,
+    );
+
+    if (!(OPENAI_SETTINGS_KEYS.enabled in out)) {
+      out[OPENAI_SETTINGS_KEYS.enabled] = true;
+    }
+    if (!(OPENAI_SETTINGS_KEYS.model in out) || !out[OPENAI_SETTINGS_KEYS.model]) {
+      out[OPENAI_SETTINGS_KEYS.model] =
+        process.env.OPENAI_MODEL?.trim() || defaultModelForProvider(provider);
+    }
+
+    out.openai_env_fallback = Boolean(process.env.OPENAI_API_KEY?.trim());
+    out.openrouter_env_fallback = Boolean(process.env.OPENROUTER_API_KEY?.trim());
+    out.groq_env_fallback = Boolean(process.env.GROQ_API_KEY?.trim());
+    return out;
+  }
+
+  private redactSecretField(
+    out: Record<string, unknown>,
+    keyField: string,
+    hintField: string,
+    configuredField: string,
+  ): void {
+    const key = typeof out[keyField] === "string" ? String(out[keyField]).trim() : "";
+    const configured = Boolean(key);
+    out[configuredField] = configured;
+    out[hintField] = configured ? this.maskApiKey(key) : null;
+    out[keyField] = configured ? this.maskApiKey(key) : "";
+  }
+
+  private maskApiKey(key: string): string {
+    if (key.length <= 8) return "••••••••";
+    return `${key.slice(0, 4)}••••${key.slice(-4)}`;
+  }
+
+  private looksLikeMaskedApiKey(value: string): boolean {
+    return value.includes("•") || value.includes("*") || /^[a-zA-Z0-9_-]{0,8}•+/.test(value);
   }
 
   async getAnalytics(): Promise<PlatformAnalytics> {

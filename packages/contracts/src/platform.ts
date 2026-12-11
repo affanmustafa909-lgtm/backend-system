@@ -495,6 +495,69 @@ export const updatePlatformSettingsSchema = z.object({
   entries: z.record(z.string(), z.unknown()),
 });
 
+/** LLM providers controllable from Super Admin → Settings. */
+export const AI_LLM_PROVIDERS = ["openai", "openrouter", "groq"] as const;
+export type AiLlmProvider = (typeof AI_LLM_PROVIDERS)[number];
+export const aiLlmProviderSchema = z.enum(AI_LLM_PROVIDERS);
+
+/** Platform settings keys for LLM providers (Super Admin → Settings). */
+export const OPENAI_SETTINGS_KEYS = {
+  enabled: "openai_enabled",
+  provider: "openai_provider",
+  model: "openai_model",
+  /** OpenAI.com secret (also used as legacy single-key field). */
+  apiKey: "openai_api_key",
+  openrouterApiKey: "openrouter_api_key",
+  groqApiKey: "groq_api_key",
+  /** Read-only hints returned by GET settings (never the raw secret). */
+  apiKeyHint: "openai_api_key_hint",
+  apiKeyConfigured: "openai_api_key_configured",
+  openrouterApiKeyHint: "openrouter_api_key_hint",
+  openrouterApiKeyConfigured: "openrouter_api_key_configured",
+  groqApiKeyHint: "groq_api_key_hint",
+  groqApiKeyConfigured: "groq_api_key_configured",
+} as const;
+
+/** Sent in PATCH settings to wipe a stored provider API key. */
+export const OPENAI_API_KEY_CLEAR = "__CLEAR__";
+
+export const DEFAULT_OPENAI_MODEL = "gpt-4o-mini";
+export const DEFAULT_OPENROUTER_MODEL = "openai/gpt-4o-mini";
+export const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
+
+export const AI_LLM_PROVIDER_META: Record<
+  AiLlmProvider,
+  { label: string; defaultModel: string; baseUrl: string; keyEnv: string }
+> = {
+  openai: {
+    label: "OpenAI",
+    defaultModel: DEFAULT_OPENAI_MODEL,
+    baseUrl: "https://api.openai.com/v1/chat/completions",
+    keyEnv: "OPENAI_API_KEY",
+  },
+  openrouter: {
+    label: "OpenRouter",
+    defaultModel: DEFAULT_OPENROUTER_MODEL,
+    baseUrl: "https://openrouter.ai/api/v1/chat/completions",
+    keyEnv: "OPENROUTER_API_KEY",
+  },
+  groq: {
+    label: "Groq",
+    defaultModel: DEFAULT_GROQ_MODEL,
+    baseUrl: "https://api.groq.com/openai/v1/chat/completions",
+    keyEnv: "GROQ_API_KEY",
+  },
+};
+
+export function defaultModelForProvider(provider: AiLlmProvider): string {
+  return AI_LLM_PROVIDER_META[provider].defaultModel;
+}
+
+export function parseAiLlmProvider(value: unknown): AiLlmProvider {
+  if (value === "openrouter" || value === "groq" || value === "openai") return value;
+  return "openai";
+}
+
 export const platformPublicInfoSchema = z.object({
   supportEmail: z.string().nullable(),
   maintenanceMessage: z.string().nullable(),
