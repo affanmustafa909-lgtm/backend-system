@@ -5,7 +5,7 @@
  */
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { extname, join } from "node:path";
 import bcrypt from "bcryptjs";
 import express, { Router, type Request, type RequestHandler } from "express";
 import multer from "multer";
@@ -17,7 +17,8 @@ import {
   generateAiPoints,
   resolveAiScene,
 } from "./aiDetections";
-import { JsonStore } from "./db";
+import { getAicamDataDir, getAicamStore } from "./db";
+import { provisionAicamWorkspace } from "./provision";
 import type { Camera, EdgeDevice, Integration, JwtPayload, User } from "./types";
 
 const CAMERA_BRANDS = ["generic", "onvif", "rtsp", "hikvision", "dahua", "axis"] as const;
@@ -115,10 +116,10 @@ function verifyAccessToken(token: string, secret: string): JwtPayload {
 
 export function createAicamApp(): Router {
   const secret = process.env.AICAM_JWT_SECRET?.trim() || process.env.JWT_ACCESS_SECRET?.trim() || "aicam-dev-secret";
-  const dataDir = resolve(process.env.AICAM_DATA_DIR ?? resolve(process.cwd(), "data", "aicam"));
+  const dataDir = getAicamDataDir();
   const uploadDir = join(dataDir, "uploads");
   mkdirSync(uploadDir, { recursive: true });
-  const store = new JsonStore(dataDir);
+  const store = getAicamStore();
   const router = Router();
   const TEMP_VIDEO_TTL_MS = 24 * 60 * 60 * 1000;
   const tempUpload = multer({
@@ -357,6 +358,13 @@ export function createAicamApp(): Router {
   });
 
   router.post("/v1/auth/register", async (req, res) => {
+    // Organizations are created by Super Admin (Unlock AI Camera), not from this page.
+    if (process.env.AICAM_ALLOW_PUBLIC_REGISTER !== "true") {
+      return res.status(403).json({
+        message:
+          "AI Camera organizations are created by Super Admin when AI Camera is unlocked. Sign in with your business admin email and password.",
+      });
+    }
     const parsed = registerOrgSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: parsed.error.flatten() });
     const input = parsed.data;
@@ -364,38 +372,19 @@ export function createAicamApp(): Router {
     if (store.snapshot.users.some((u) => u.email === email)) {
       return res.status(409).json({ message: "Email already registered" });
     }
-    const orgId = randomUUID();
-    const branchId = randomUUID();
-    const userId = randomUUID();
-    const createdAt = nowIso();
     const passwordHash = await bcrypt.hash(input.adminPassword, 10);
-    store.update((db) => {
-      db.organizations.push({
-        id: orgId,
-        name: input.organizationName.trim(),
-        countryCode: input.countryCode.toUpperCase(),
-        createdAt,
-      });
-      db.branches.push({
-        id: branchId,
-        organizationId: orgId,
-        code: "MAIN",
-        name: input.branchName.trim(),
-        createdAt,
-      });
-      db.users.push({
-        id: userId,
-        organizationId: orgId,
-        name: input.adminName.trim(),
-        email,
-        passwordHash,
-        role: "owner",
-        branchScope: "all",
-        active: true,
-        createdAt,
-      });
+    const orgId = randomUUID();
+    const result = provisionAicamWorkspace({
+      organizationId: orgId,
+      organizationName: input.organizationName,
+      countryCode: input.countryCode,
+      adminName: input.adminName,
+      adminEmail: email,
+      passwordHash,
+      branchName: input.branchName,
+      active: true,
     });
-    const user = store.snapshot.users.find((u) => u.id === userId)!;
+    const user = store.snapshot.users.find((u) => u.email === result.adminEmail)!;
     res.status(201).json({
       accessToken: signAccessToken(user, secret),
       user: publicUser(user),

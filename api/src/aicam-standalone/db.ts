@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { DbShape } from "./types";
 
 const emptyDb = (): DbShape => ({
@@ -11,6 +11,10 @@ const emptyDb = (): DbShape => ({
   integrations: [],
   events: [],
 });
+
+export function getAicamDataDir(): string {
+  return resolve(process.env.AICAM_DATA_DIR ?? resolve(process.cwd(), "data", "aicam"));
+}
 
 export class JsonStore {
   private path: string;
@@ -53,6 +57,11 @@ export class JsonStore {
     renameSync(tmp, this.path);
   }
 
+  /** Re-read disk (safe if another writer touched the file). */
+  reload(): void {
+    this.data = this.load();
+  }
+
   get snapshot(): DbShape {
     return this.data;
   }
@@ -62,4 +71,12 @@ export class JsonStore {
     this.persist(this.data);
     return this.data;
   }
+}
+
+let singleton: JsonStore | null = null;
+
+/** Shared store for Express `/aicam` and Nest Super Admin provisioning (same process). */
+export function getAicamStore(): JsonStore {
+  if (!singleton) singleton = new JsonStore(getAicamDataDir());
+  return singleton;
 }
