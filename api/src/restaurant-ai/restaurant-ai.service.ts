@@ -2,7 +2,9 @@ import {
   BadRequestException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleInit,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import {
@@ -19,7 +21,7 @@ import {
   popsBranches,
   type PlatformPgDb,
 } from "@platform/database-pg";
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { DRIZZLE } from "../drizzle/drizzle.tokens";
 import type { AccessJwtPayload } from "../auth/jwt.types";
 import { PlatformService } from "../platform/platform.service";
@@ -28,6 +30,11 @@ import { RestaurantAiToolsService, type ToolResult } from "./restaurant-ai-tools
 
 const MAX_TOOL_ROUNDS = 3;
 const HISTORY_LIMIT = 20;
+
+function isMissingRelationError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /pops_ai_(conversations|messages)/i.test(msg) && /does not exist/i.test(msg);
+}
 
 function pktToday(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -51,12 +58,105 @@ function hasPerm(permissions: string[], ...needed: string[]): boolean {
 }
 
 @Injectable()
-export class RestaurantAiService {
+export class RestaurantAiService implements OnModuleInit {
+  private readonly logger = new Logger(RestaurantAiService.name);
+  private tablesReady: boolean | null = null;
+
   constructor(
     @Inject(DRIZZLE) private readonly db: PlatformPgDb,
     private readonly tools: RestaurantAiToolsService,
     private readonly platform: PlatformService,
   ) {}
+
+  onModuleInit(): void {
+    void this.ensureAiTables().catch((err) => {
+      this.logger.warn(
+        `AI tables ensure deferred: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
+
+  /** Create conversation tables if bootstrap timed out before restaurant-ai DDL. */
+  private async ensureAiTables(): Promise<boolean> {
+    if (this.tablesReady === true) return true;
+    try {
+      await this.db.execute(sql`
+        CREATE TABLE IF NOT EXISTS pops_ai_conversations (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          branch_id uuid REFERENCES pops_branches(id) ON DELETE SET NULL,
+          user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          title text NOT NULL DEFAULT 'New conversation',
+          locale text NOT NULL DEFAULT 'en',
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now(),
+          deleted_at timestamptz
+        )
+      `);
+      await this.db.execute(sql`
+        CREATE INDEX IF NOT EXISTS pops_ai_conversations_org_user_idx
+          ON pops_ai_conversations (organization_id, user_id)
+      `);
+      await this.db.execute(sql`
+        CREATE TABLE IF NOT EXISTS pops_ai_messages (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          conversation_id uuid NOT NULL REFERENCES pops_ai_conversations(id) ON DELETE CASCADE,
+          organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          role text NOT NULL,
+          content text NOT NULL,
+          tool_trace_json jsonb,
+          created_at timestamptz NOT NULL DEFAULT now()
+        )
+      `);
+      await this.db.execute(sql`
+        CREATE INDEX IF NOT EXISTS pops_ai_messages_conversation_idx
+          ON pops_ai_messages (conversation_id, created_at)
+      `);
+      await this.db.execute(sql`
+        CREATE INDEX IF NOT EXISTS pops_ai_messages_org_idx
+          ON pops_ai_messages (organization_id)
+      `);
+      this.tablesReady = true;
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/already exists/i.test(msg)) {
+        this.tablesReady = true;
+        return true;
+      }
+      this.tablesReady = false;
+      this.logger.warn(`ensureAiTables failed: ${msg}`);
+      return false;
+    }
+  }
+
+  private async withAiTables<T>(fn: () => Promise<T>): Promise<T> {
+    await this.ensureAiTables();
+    try {
+      return await fn();
+    } catch (err) {
+      if (isMissingRelationError(err)) {
+        this.tablesReady = false;
+        const ok = await this.ensureAiTables();
+        if (ok) {
+          try {
+            return await fn();
+          } catch (retryErr) {
+            if (isMissingRelationError(retryErr)) {
+              throw new ServiceUnavailableException(
+                "AI conversation storage is still initializing. Please retry in a few seconds.",
+              );
+            }
+            throw retryErr;
+          }
+        }
+        throw new ServiceUnavailableException(
+          "AI conversation storage is still initializing. Please retry in a few seconds.",
+        );
+      }
+      throw err;
+    }
+  }
 
   async getStatus(user: AccessJwtPayload) {
     const cfg = await this.platform.resolveOpenAiConfig();
@@ -242,99 +342,107 @@ export class RestaurantAiService {
   }
 
   async listConversations(user: AccessJwtPayload) {
-    const rows = await this.db
-      .select()
-      .from(popsAiConversations)
-      .where(
-        and(
-          eq(popsAiConversations.organizationId, user.organizationId),
-          eq(popsAiConversations.userId, user.sub),
-          isNull(popsAiConversations.deletedAt),
-        ),
-      )
-      .orderBy(desc(popsAiConversations.updatedAt))
-      .limit(50);
+    return this.withAiTables(async () => {
+      const rows = await this.db
+        .select()
+        .from(popsAiConversations)
+        .where(
+          and(
+            eq(popsAiConversations.organizationId, user.organizationId),
+            eq(popsAiConversations.userId, user.sub),
+            isNull(popsAiConversations.deletedAt),
+          ),
+        )
+        .orderBy(desc(popsAiConversations.updatedAt))
+        .limit(50);
 
-    return rows.map((r) => ({
-      id: r.id,
-      title: r.title,
-      locale: r.locale,
-      branchId: r.branchId,
-      createdAt: r.createdAt.toISOString(),
-      updatedAt: r.updatedAt.toISOString(),
-    }));
+      return rows.map((r) => ({
+        id: r.id,
+        title: r.title,
+        locale: r.locale,
+        branchId: r.branchId,
+        createdAt: r.createdAt.toISOString(),
+        updatedAt: r.updatedAt.toISOString(),
+      }));
+    });
   }
 
   async getConversation(user: AccessJwtPayload, conversationId: string) {
-    const conv = await this.loadConversation(user, conversationId);
-    const messages = await this.db
-      .select()
-      .from(popsAiMessages)
-      .where(
-        and(
-          eq(popsAiMessages.conversationId, conv.id),
-          eq(popsAiMessages.organizationId, user.organizationId),
-        ),
-      )
-      .orderBy(asc(popsAiMessages.createdAt));
+    return this.withAiTables(async () => {
+      const conv = await this.loadConversation(user, conversationId);
+      const messages = await this.db
+        .select()
+        .from(popsAiMessages)
+        .where(
+          and(
+            eq(popsAiMessages.conversationId, conv.id),
+            eq(popsAiMessages.organizationId, user.organizationId),
+          ),
+        )
+        .orderBy(asc(popsAiMessages.createdAt));
 
-    return {
-      id: conv.id,
-      title: conv.title,
-      locale: conv.locale,
-      branchId: conv.branchId,
-      createdAt: conv.createdAt.toISOString(),
-      updatedAt: conv.updatedAt.toISOString(),
-      messages: messages.map((m) => ({
-        id: m.id,
-        role: m.role as "user" | "assistant" | "system",
-        content: m.content,
-        createdAt: m.createdAt.toISOString(),
-        toolTrace: m.toolTraceJson ?? null,
-      })),
-    };
+      return {
+        id: conv.id,
+        title: conv.title,
+        locale: conv.locale,
+        branchId: conv.branchId,
+        createdAt: conv.createdAt.toISOString(),
+        updatedAt: conv.updatedAt.toISOString(),
+        messages: messages.map((m) => ({
+          id: m.id,
+          role: m.role as "user" | "assistant" | "system",
+          content: m.content,
+          createdAt: m.createdAt.toISOString(),
+          toolTrace: m.toolTraceJson ?? null,
+        })),
+      };
+    });
   }
 
   async createConversation(user: AccessJwtPayload, input: RestaurantAiCreateConversation) {
-    const data = restaurantAiCreateConversationSchema.parse(input);
-    let branchId: string | null = null;
-    if (data.branchCode) {
-      const branch = await this.resolveBranch(user.organizationId, data.branchCode, user.branchScope);
-      branchId = branch.id;
-    }
-    const [row] = await this.db
-      .insert(popsAiConversations)
-      .values({
-        organizationId: user.organizationId,
-        branchId,
-        userId: user.sub,
-        title: data.title?.trim() || "New conversation",
-        locale: data.locale ?? "en",
-      })
-      .returning();
-    if (!row) throw new BadRequestException("Could not create conversation");
-    return {
-      id: row.id,
-      title: row.title,
-      locale: row.locale,
-      branchId: row.branchId,
-      createdAt: row.createdAt.toISOString(),
-      updatedAt: row.updatedAt.toISOString(),
-    };
+    return this.withAiTables(async () => {
+      const data = restaurantAiCreateConversationSchema.parse(input);
+      let branchId: string | null = null;
+      if (data.branchCode) {
+        const branch = await this.resolveBranch(user.organizationId, data.branchCode, user.branchScope);
+        branchId = branch.id;
+      }
+      const [row] = await this.db
+        .insert(popsAiConversations)
+        .values({
+          organizationId: user.organizationId,
+          branchId,
+          userId: user.sub,
+          title: data.title?.trim() || "New conversation",
+          locale: data.locale ?? "en",
+        })
+        .returning();
+      if (!row) throw new BadRequestException("Could not create conversation");
+      return {
+        id: row.id,
+        title: row.title,
+        locale: row.locale,
+        branchId: row.branchId,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+      };
+    });
   }
 
   async deleteConversation(user: AccessJwtPayload, conversationId: string) {
-    const conv = await this.loadConversation(user, conversationId);
-    await this.db
-      .update(popsAiConversations)
-      .set({ deletedAt: new Date(), updatedAt: new Date() })
-      .where(
-        and(
-          eq(popsAiConversations.id, conv.id),
-          eq(popsAiConversations.organizationId, user.organizationId),
-        ),
-      );
-    return { ok: true };
+    return this.withAiTables(async () => {
+      const conv = await this.loadConversation(user, conversationId);
+      await this.db
+        .update(popsAiConversations)
+        .set({ deletedAt: new Date(), updatedAt: new Date() })
+        .where(
+          and(
+            eq(popsAiConversations.id, conv.id),
+            eq(popsAiConversations.organizationId, user.organizationId),
+          ),
+        );
+      return { ok: true };
+    });
   }
 
   async chat(user: AccessJwtPayload, input: RestaurantAiChatRequest) {
@@ -353,6 +461,7 @@ export class RestaurantAiService {
       );
     }
 
+    return this.withAiTables(async () => {
     let conversationId = data.conversationId ?? null;
     if (!conversationId) {
       const created = await this.createConversation(user, {
@@ -412,14 +521,20 @@ export class RestaurantAiService {
 
     let finalText = "";
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const result = await chatCompletions({
-        apiKey: openAi.apiKey,
-        model: openAi.model,
-        baseUrl: openAi.baseUrl,
-        provider: openAi.provider,
-        messages,
-        tools: toolDefs.length > 0 ? toolDefs : undefined,
-      });
+      let result;
+      try {
+        result = await chatCompletions({
+          apiKey: openAi.apiKey!,
+          model: openAi.model,
+          baseUrl: openAi.baseUrl,
+          provider: openAi.provider,
+          messages,
+          tools: toolDefs.length > 0 ? toolDefs : undefined,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "LLM request failed";
+        throw new ServiceUnavailableException(msg);
+      }
 
       const toolCalls = result.message.tool_calls ?? [];
       if (toolCalls.length === 0) {
@@ -457,14 +572,19 @@ export class RestaurantAiService {
     }
 
     if (!finalText) {
-      const last = await chatCompletions({
-        apiKey: openAi.apiKey,
-        model: openAi.model,
-        baseUrl: openAi.baseUrl,
-        provider: openAi.provider,
-        messages,
-      });
-      finalText = last.message.content?.trim() || "Analysis complete, but no narrative was returned.";
+      try {
+        const last = await chatCompletions({
+          apiKey: openAi.apiKey!,
+          model: openAi.model,
+          baseUrl: openAi.baseUrl,
+          provider: openAi.provider,
+          messages,
+        });
+        finalText = last.message.content?.trim() || "Analysis complete, but no narrative was returned.";
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "LLM request failed";
+        throw new ServiceUnavailableException(msg);
+      }
     }
 
     const [assistantRow] = await this.db
@@ -504,6 +624,7 @@ export class RestaurantAiService {
       limitations: [...new Set(allLimitations)].filter(Boolean),
       openaiConfigured: true,
     };
+    });
   }
 
   private async loadConversation(user: AccessJwtPayload, conversationId: string) {

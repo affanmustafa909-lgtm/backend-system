@@ -98,6 +98,33 @@ const STATEMENTS = [
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS guest_max_orders_per_hour integer NOT NULL DEFAULT 12`,
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS ai_camera_monitoring_allowed boolean NOT NULL DEFAULT false`,
   `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS ai_camera_monitoring_enabled boolean NOT NULL DEFAULT false`,
+  // Restaurant AI — keep early in STATEMENTS so Railway bootstrap timeout cannot skip these.
+  `CREATE TABLE IF NOT EXISTS pops_ai_conversations (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    branch_id uuid REFERENCES pops_branches(id) ON DELETE SET NULL,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title text NOT NULL DEFAULT 'New conversation',
+    locale text NOT NULL DEFAULT 'en',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    deleted_at timestamptz
+  )`,
+  `CREATE INDEX IF NOT EXISTS pops_ai_conversations_org_user_idx
+    ON pops_ai_conversations (organization_id, user_id)`,
+  `CREATE TABLE IF NOT EXISTS pops_ai_messages (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    conversation_id uuid NOT NULL REFERENCES pops_ai_conversations(id) ON DELETE CASCADE,
+    organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    role text NOT NULL,
+    content text NOT NULL,
+    tool_trace_json jsonb,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS pops_ai_messages_conversation_idx
+    ON pops_ai_messages (conversation_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS pops_ai_messages_org_idx
+    ON pops_ai_messages (organization_id)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS organizations_public_menu_slug_uidx ON organizations (public_menu_slug) WHERE public_menu_slug IS NOT NULL`,
   `CREATE UNIQUE INDEX IF NOT EXISTS organizations_public_reservation_slug_uidx ON organizations (public_reservation_slug) WHERE public_reservation_slug IS NOT NULL`,
   `ALTER TABLE pops_branches ADD COLUMN IF NOT EXISTS latitude text`,
@@ -2008,11 +2035,17 @@ function stripSsl(raw) {
   }
 
   for (const chunk of restaurantAiChunks) {
-    try {
-      await client.query(chunk);
-      console.log("[ensure-schema] OK: restaurant-ai schema chunk", chunk.slice(0, 40).replace(/\\n/g, " "));
-    } catch (err) {
-      console.warn("[ensure-schema] restaurant-ai skip:", err && err.message ? err.message : err);
+    const parts = String(chunk)
+      .split(";")
+      .map((s) => s.trim())
+      .filter((s) => s.replace(/--[^\\n]*/g, "").trim().length > 0);
+    for (const part of parts) {
+      try {
+        await client.query(part);
+        console.log("[ensure-schema] OK: restaurant-ai", part.slice(0, 48).replace(/\\n/g, " "));
+      } catch (err) {
+        console.warn("[ensure-schema] restaurant-ai skip:", err && err.message ? err.message : err);
+      }
     }
   }
   await client.end();
