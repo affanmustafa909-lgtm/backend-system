@@ -313,6 +313,40 @@ export const setTableCustomerQrEnabledSchema = z.object({
   enabled: z.boolean(),
 });
 
+/** One dish extracted from a photographed paper/digital menu. */
+export const scannedMenuItemSchema = z.object({
+  name: z.string().min(1).max(120),
+  secondaryName: z.string().max(120).nullable().optional(),
+  categoryName: z.string().min(1).max(64).default("General"),
+  /** Whole PKR (integer). Null when price was unreadable. */
+  price: z.number().int().nonnegative().nullable(),
+  notes: z.string().max(200).optional(),
+});
+export type ScannedMenuItem = z.infer<typeof scannedMenuItemSchema>;
+
+export const menuScanResultSchema = z.object({
+  imageUrl: z.string().optional(),
+  items: z.array(scannedMenuItemSchema),
+  model: z.string().optional(),
+  provider: z.string().optional(),
+});
+export type MenuScanResult = z.infer<typeof menuScanResultSchema>;
+
+/** Suggested recipe lines for a dish (ingredient setup after scan). */
+export const scannedIngredientLineSchema = z.object({
+  name: z.string().min(1).max(120),
+  qty: z.number().int().positive().default(1),
+  unit: z.enum(["Kg", "Gram", "Liter", "ml", "Piece", "Packet"]).default("Piece"),
+});
+export type ScannedIngredientLine = z.infer<typeof scannedIngredientLineSchema>;
+
+export const menuScanIngredientsResultSchema = z.object({
+  itemName: z.string(),
+  lines: z.array(scannedIngredientLineSchema),
+  model: z.string().optional(),
+});
+export type MenuScanIngredientsResult = z.infer<typeof menuScanIngredientsResultSchema>;
+
 export type MenuCategory = z.infer<typeof menuCategorySchema>;
 export type MenuItemVariant = z.infer<typeof menuItemVariantSchema>;
 export type CreateMenuItemVariant = z.infer<typeof createMenuItemVariantSchema>;

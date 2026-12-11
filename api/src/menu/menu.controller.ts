@@ -15,17 +15,19 @@ import { PermissionsGuard } from "../users/permissions.guard";
 import { RequirePermissions } from "../users/require-permission.decorator";
 import { SystemTypeGuard } from "../users/system-type.guard";
 import { RequireSystemType } from "../users/require-system-type.decorator";
+import { MenuScanService } from "./menu-scan.service";
 import { MenuService } from "./menu.service";
 import { MenuUploadService } from "./menu-upload.service";
 import type { MenuUploadedFile } from "./menu-upload.types";
 
 @Controller("v1/menu")
 @UseGuards(JwtAuthGuard, PermissionsGuard, SystemTypeGuard)
-@RequireSystemType("restaurant")
+@RequireSystemType("restaurant", "ice_cream")
 export class MenuController {
   constructor(
     private readonly menu: MenuService,
     private readonly uploads: MenuUploadService,
+    private readonly scan: MenuScanService,
   ) {}
 
   @Get()
@@ -131,5 +133,28 @@ export class MenuController {
   )
   uploadImage(@CurrentUser() user: AccessJwtPayload, @UploadedFile() file: MenuUploadedFile) {
     return this.uploads.saveMenuImage(user.organizationId, file).then((imageUrl) => ({ imageUrl }));
+  }
+
+  /** Photograph a paper menu → OCR/extract dishes with LLM vision. */
+  @Post("scan-image")
+  @RequirePermissions("pops.menu.manage", "pops.menu.create")
+  @UseInterceptors(
+    FileInterceptor("image", {
+      limits: { fileSize: 8 * 1024 * 1024 },
+    }),
+  )
+  scanImage(@CurrentUser() user: AccessJwtPayload, @UploadedFile() file: MenuUploadedFile) {
+    return this.scan.scanMenuImage(user.organizationId, file);
+  }
+
+  /** Suggest recipe ingredient lines for one dish (after scan create). */
+  @Post("scan-ingredients")
+  @RequirePermissions("pops.menu.manage", "pops.menu.create", "pops.inventory.manage")
+  suggestIngredients(@Body() body: unknown) {
+    const name =
+      body && typeof body === "object" && "itemName" in body
+        ? String((body as { itemName?: unknown }).itemName ?? "").trim()
+        : "";
+    return this.scan.suggestIngredients(name);
   }
 }

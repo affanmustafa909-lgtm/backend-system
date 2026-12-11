@@ -1,11 +1,19 @@
 /**
  * Thin OpenAI-compatible Chat Completions client (raw fetch).
  * Supports OpenAI, OpenRouter, and Groq via baseUrl + apiKey.
+ * Multimodal (vision) content parts are supported for menu OCR.
  */
+
+export type OpenAiTextPart = { type: "text"; text: string };
+export type OpenAiImagePart = {
+  type: "image_url";
+  image_url: { url: string; detail?: "low" | "high" | "auto" };
+};
+export type OpenAiContentPart = OpenAiTextPart | OpenAiImagePart;
 
 export type OpenAiChatMessage = {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
+  content: string | null | OpenAiContentPart[];
   tool_call_id?: string;
   tool_calls?: OpenAiToolCall[];
   name?: string;
@@ -41,6 +49,25 @@ export function openAiModel(): string {
   return process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini";
 }
 
+/** Prefer a vision-capable model for the active provider. */
+export function visionModelForProvider(
+  provider: "openai" | "openrouter" | "groq",
+  configuredModel?: string,
+): string {
+  const model = configuredModel?.trim() || "";
+  if (provider === "openai") {
+    if (/gpt-4o|gpt-4\.1|o1|vision/i.test(model)) return model;
+    return "gpt-4o-mini";
+  }
+  if (provider === "openrouter") {
+    if (/gpt-4o|claude-3|gemini|vision|llama-4/i.test(model)) return model;
+    return "openai/gpt-4o-mini";
+  }
+  // Groq multimodal
+  if (/llama-4|vision|scout/i.test(model)) return model;
+  return "meta-llama/llama-4-scout-17b-16e-instruct";
+}
+
 export async function chatCompletions(input: {
   apiKey: string;
   model?: string;
@@ -49,6 +76,7 @@ export async function chatCompletions(input: {
   messages: OpenAiChatMessage[];
   tools?: OpenAiToolDefinition[];
   temperature?: number;
+  maxTokens?: number;
 }): Promise<OpenAiChatResult> {
   const apiKey = input.apiKey?.trim();
   if (!apiKey) {
@@ -64,8 +92,7 @@ export async function chatCompletions(input: {
     model: input.model?.trim() || process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
     messages: input.messages,
     temperature: input.temperature ?? 0.2,
-    // Keep replies short so Groq/OpenAI finish faster on POS chat.
-    max_tokens: 450,
+    max_tokens: input.maxTokens ?? 450,
   };
   if (input.tools && input.tools.length > 0) {
     body.tools = input.tools;
@@ -76,7 +103,6 @@ export async function chatCompletions(input: {
     Authorization: `Bearer ${apiKey}`,
     "Content-Type": "application/json",
   };
-  // OpenRouter recommends these attribution headers.
   if (input.provider === "openrouter" || url.includes("openrouter.ai")) {
     headers["HTTP-Referer"] = process.env.APP_PUBLIC_URL?.trim() || "https://zivra.app";
     headers["X-Title"] = "Zivra Restaurant AI";

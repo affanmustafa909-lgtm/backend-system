@@ -551,7 +551,9 @@ export class RestaurantAiService implements OnModuleInit {
 
       const toolCalls = result.message.tool_calls ?? [];
       if (toolCalls.length === 0) {
-        finalText = result.message.content?.trim() || "I could not produce an answer from the available data.";
+        finalText =
+          (typeof result.message.content === "string" ? result.message.content.trim() : "") ||
+          "I could not produce an answer from the available data.";
         break;
       }
 
@@ -593,7 +595,9 @@ export class RestaurantAiService implements OnModuleInit {
           provider: openAi.provider,
           messages,
         });
-        finalText = last.message.content?.trim() || "Analysis complete, but no narrative was returned.";
+        finalText =
+          (typeof last.message.content === "string" ? last.message.content.trim() : "") ||
+          "Analysis complete, but no narrative was returned.";
       } catch (err) {
         const msg = err instanceof Error ? err.message : "LLM request failed";
         throw new ServiceUnavailableException(msg);
