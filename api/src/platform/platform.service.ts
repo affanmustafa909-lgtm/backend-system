@@ -11,6 +11,8 @@ import { and, count, desc, eq, gte, lt, ne, sql } from "drizzle-orm";
 import {
   permissionsForPopsRole,
   AI_LLM_PROVIDER_META,
+  DEFAULT_GROQ_MODEL,
+  DEPRECATED_GROQ_MODELS,
   OPENAI_API_KEY_CLEAR,
   OPENAI_SETTINGS_KEYS,
   SYSTEM_TYPES,
@@ -1321,7 +1323,14 @@ export class PlatformService {
     const platformKey = this.readProviderKey(raw, provider);
     const envKey = this.readProviderEnvKey(provider);
     const envModel = process.env.OPENAI_MODEL?.trim() || "";
-    const model = platformModel || envModel || defaultModelForProvider(provider);
+    let model = platformModel || envModel || defaultModelForProvider(provider);
+    // Groq retires model ids; remap so saved Super Admin settings keep working.
+    if (
+      provider === "groq" &&
+      (DEPRECATED_GROQ_MODELS as readonly string[]).includes(model)
+    ) {
+      model = DEFAULT_GROQ_MODEL;
+    }
 
     if (!enabled) {
       return {

@@ -523,7 +523,15 @@ export const OPENAI_API_KEY_CLEAR = "__CLEAR__";
 
 export const DEFAULT_OPENAI_MODEL = "gpt-4o-mini";
 export const DEFAULT_OPENROUTER_MODEL = "openai/gpt-4o-mini";
-export const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
+export const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
+
+/** Retired Groq model ids — remapped at resolve time to DEFAULT_GROQ_MODEL. */
+export const DEPRECATED_GROQ_MODELS = [
+  "llama-3.3-70b-versatile",
+  "llama-3.1-70b-versatile",
+  "mixtral-8x7b-32768",
+  "gemma2-9b-it",
+] as const;
 
 export const AI_LLM_PROVIDER_META: Record<
   AiLlmProvider,
