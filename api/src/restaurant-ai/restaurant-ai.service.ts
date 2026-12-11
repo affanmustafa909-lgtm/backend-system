@@ -29,7 +29,7 @@ import { chatCompletions, type OpenAiChatMessage } from "./openai-chat.client";
 import { RestaurantAiToolsService, type ToolResult } from "./restaurant-ai-tools.service";
 
 const MAX_TOOL_ROUNDS = 2;
-const HISTORY_LIMIT = 10;
+const HISTORY_LIMIT = 6;
 
 function isMissingRelationError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);

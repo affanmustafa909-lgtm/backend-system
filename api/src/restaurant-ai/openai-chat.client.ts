@@ -65,7 +65,7 @@ export async function chatCompletions(input: {
     messages: input.messages,
     temperature: input.temperature ?? 0.2,
     // Keep replies short so Groq/OpenAI finish faster on POS chat.
-    max_tokens: 700,
+    max_tokens: 450,
   };
   if (input.tools && input.tools.length > 0) {
     body.tools = input.tools;
