@@ -28,8 +28,8 @@ import { PlatformService } from "../platform/platform.service";
 import { chatCompletions, type OpenAiChatMessage } from "./openai-chat.client";
 import { RestaurantAiToolsService, type ToolResult } from "./restaurant-ai-tools.service";
 
-const MAX_TOOL_ROUNDS = 3;
-const HISTORY_LIMIT = 20;
+const MAX_TOOL_ROUNDS = 2;
+const HISTORY_LIMIT = 10;
 
 function isMissingRelationError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -496,15 +496,12 @@ export class RestaurantAiService implements OnModuleInit {
     const history = historyRows.reverse();
     const toolDefs = this.tools.toolDefinitionsFor(user.permissions ?? []);
     const systemPrompt = [
-      "You are Zivra Restaurant AI, a business analyst for this restaurant tenant.",
-      "Use only numbers returned by tools. Never invent financial figures.",
-      "If tools report limitations or missing data, state them clearly.",
-      "Currency is PKR unless tools say otherwise.",
-      "Do not discuss CRM loyalty/campaigns — that data is not verified in this ERP.",
-      "Do not use inventory todaysConsumption — it is not a verified metric.",
-      "Forecasts are estimates, not guarantees.",
-      `Branch code: ${data.branchCode}. Locale preference: ${data.locale ?? "en"}.`,
-      "Answer concisely with actionable insights.",
+      "You are Zivra Restaurant AI for this restaurant tenant.",
+      "Use only tool numbers. Never invent figures. Currency is PKR.",
+      "Keep answers short: lead with key numbers, then 2–4 bullets max.",
+      "Never use markdown pipe tables (|---|). Prefer compact bullets or a short labeled list.",
+      "Skip CRM and inventory todaysConsumption. Forecasts are estimates only.",
+      `Branch: ${data.branchCode}. Locale: ${data.locale ?? "en"}.`,
     ].join(" ");
 
     const messages: OpenAiChatMessage[] = [

@@ -64,6 +64,8 @@ export async function chatCompletions(input: {
     model: input.model?.trim() || process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
     messages: input.messages,
     temperature: input.temperature ?? 0.2,
+    // Keep replies short so Groq/OpenAI finish faster on POS chat.
+    max_tokens: 700,
   };
   if (input.tools && input.tools.length > 0) {
     body.tools = input.tools;
