@@ -226,12 +226,12 @@ export class RestaurantAiService implements OnModuleInit {
     cards.push({
       id: "sales-pulse",
       category: "sales",
-      title: "Sales pulse",
+      title: "How much did we sell?",
       summary:
         orders > 0
-          ? `Completed sales in range: PKR ${revenue.toLocaleString("en-PK")} across ${orders} orders (AOV PKR ${aov.toLocaleString("en-PK")}). Period vs prior window: ${growth >= 0 ? "+" : ""}${growth}%.`
-          : "No completed sales in the selected range yet.",
-      metricLabel: "Revenue (range)",
+          ? `You took ${orders} completed orders for PKR ${revenue.toLocaleString("en-PK")}. Average bill was PKR ${aov.toLocaleString("en-PK")}. Versus the previous similar period: ${growth >= 0 ? "up" : "down"} ${Math.abs(growth)}%.`
+          : "No completed sales in the selected dates yet — cards will fill as bills are paid.",
+      metricLabel: "Total sales",
       metricValue: `PKR ${revenue.toLocaleString("en-PK")}`,
       severity: growth >= 5 ? "positive" : growth <= -5 ? "warning" : "info",
       limitations: sales.limitations,
@@ -244,12 +244,12 @@ export class RestaurantAiService implements OnModuleInit {
     cards.push({
       id: "product-mix",
       category: "sales",
-      title: "Product mix",
+      title: "What sells best?",
       summary:
         topProducts.length > 0
-          ? `Top items: ${topProducts.join(", ")}. Top five products contribute about ${top5}% of line revenue.`
-          : "No product line data in range.",
-      metricLabel: "Top-5 share",
+          ? `Best sellers: ${topProducts.join(", ")}. Your top 5 items make about ${top5}% of item sales — useful for stocking and promos.`
+          : "No item sales in this range yet.",
+      metricLabel: "Top 5 share",
       metricValue: `${top5}%`,
       severity: "info",
       limitations: products.limitations,
@@ -265,15 +265,18 @@ export class RestaurantAiService implements OnModuleInit {
       cards.push({
         id: "inventory-alerts",
         category: "inventory",
-        title: "Inventory alerts",
-        summary: `${low} low-stock and ${out} out-of-stock items. Daily consumption is omitted because the ERP field is not a verified metric.`,
-        metricLabel: "Low stock",
+        title: "Is stock healthy?",
+        summary:
+          out > 0 || low > 0
+            ? `${low} item(s) are running low and ${out} are out of stock. Order soon so sales are not blocked.`
+            : "Stock looks fine — nothing flagged as low or out of stock right now.",
+        metricLabel: "Low stock items",
         metricValue: String(low),
         severity: out > 0 ? "critical" : low > 0 ? "warning" : "positive",
         limitations: inv.limitations,
       });
       if (low > 0 || out > 0) {
-        recommendations.push("Review low/out-of-stock ingredients and raise a purchase order.");
+        recommendations.push("Open Inventory and raise a purchase order for low / out-of-stock items.");
       }
     }
 
@@ -289,11 +292,11 @@ export class RestaurantAiService implements OnModuleInit {
       cards.push({
         id: "profit-snapshot",
         category: "profit",
-        title: "Profit snapshot",
+        title: "Are we making money?",
         summary: accountingOk
-          ? `Accounting month P&L (revenue − expenses): PKR ${pl.toLocaleString("en-PK")}. Food-cost % is only reliable when COGS/recipes exist.`
-          : "Accounting data unavailable for a verified profit insight.",
-        metricLabel: "Month P&L",
+          ? `This month’s accounting profit/loss (sales minus expenses) is PKR ${pl.toLocaleString("en-PK")}. ${pl >= 0 ? "You are in the green." : "Expenses are higher than revenue — review costs."}`
+          : "Profit numbers are not available yet for this branch.",
+        metricLabel: "Month profit / loss",
         metricValue: `PKR ${pl.toLocaleString("en-PK")}`,
         severity: pl >= 0 ? "positive" : "warning",
         limitations: profit.limitations,
@@ -307,9 +310,9 @@ export class RestaurantAiService implements OnModuleInit {
     cards.push({
       id: "kitchen-ops",
       category: "operations",
-      title: "Kitchen pace",
-      summary: `Average ticket age ~${avgPrep} min; ${delayed} ticket(s) over 20 minutes (elapsed time heuristic).`,
-      metricLabel: "Avg prep (min)",
+      title: "Is the kitchen keeping up?",
+      summary: `Tickets are open about ${avgPrep} minutes on average. ${delayed} ticket(s) have been waiting over 20 minutes.`,
+      metricLabel: "Avg wait (min)",
       metricValue: String(avgPrep),
       severity: delayed > 3 ? "warning" : "info",
       limitations: kitchen.limitations,
@@ -320,21 +323,21 @@ export class RestaurantAiService implements OnModuleInit {
     cards.push({
       id: "demand-forecast",
       category: "forecast",
-      title: "Demand forecast",
-      summary: `Tomorrow estimate ~PKR ${tomorrow.toLocaleString("en-PK")} (${confidence} confidence). Not a guarantee — based on trailing completed bills.`,
-      metricLabel: "Tomorrow (est.)",
+      title: "What about tomorrow?",
+      summary: `Rough estimate for tomorrow: about PKR ${tomorrow.toLocaleString("en-PK")} (${confidence} confidence). This is a guide from recent bills — not a promise.`,
+      metricLabel: "Tomorrow estimate",
       metricValue: `PKR ${tomorrow.toLocaleString("en-PK")}`,
       severity: "info",
       limitations: forecast.limitations,
     });
 
-    if (growth < -5) recommendations.push("Investigate the sales decline versus the prior period.");
-    if (delayed > 3) recommendations.push("Check kitchen backlog during peak hours.");
+    if (growth < -5) recommendations.push("Compare today’s sales with last week and check if a channel or item dropped.");
+    if (delayed > 3) recommendations.push("Open Kitchen and clear tickets waiting over 20 minutes during peak hours.");
 
     const overview =
       orders > 0
-        ? `Branch ${branchCode}: PKR ${revenue.toLocaleString("en-PK")} in completed sales (${from} → ${to}), ${growth >= 0 ? "+" : ""}${growth}% vs prior window.`
-        : `Branch ${branchCode}: no completed sales in ${from} → ${to}. Insights will enrich as bills complete.`;
+        ? `In ${from === to ? from : `${from} to ${to}`}, this branch sold PKR ${revenue.toLocaleString("en-PK")} (${orders} orders). Sales are ${growth >= 0 ? "up" : "down"} ${Math.abs(growth)}% versus the previous period.`
+        : `No completed sales from ${from} to ${to} yet. AI analytics will fill in as bills are paid.`;
 
     const cfg = await this.platform.resolveOpenAiConfig();
     return {

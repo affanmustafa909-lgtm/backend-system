@@ -32,14 +32,14 @@ const MENU_IMG = join(
 );
 
 const FLAVORS = [
-  { name: "Kulfa", secondaryName: "قلفہ", featured: true },
-  { name: "Pista", secondaryName: "پستہ", featured: true },
-  { name: "Chocolate", secondaryName: "چاکلیٹ", featured: true },
-  { name: "Chaska", secondaryName: "چسکا", featured: true },
-  { name: "Mango", secondaryName: "مینگو", featured: true },
-  { name: "Tutti Frutti", secondaryName: "ٹوٹی فروٹی", featured: true },
-  { name: "Orange", secondaryName: "اورنج فلیور", featured: true },
-  { name: "Vanilla", secondaryName: "ونیلا فلیور", featured: true },
+  { name: "Kulfi", secondaryName: "Kulfi", featured: true },
+  { name: "Pistachio", secondaryName: "Pistachio", featured: true },
+  { name: "Chocolate", secondaryName: "Chocolate", featured: true },
+  { name: "Chaska", secondaryName: "Chaska Flavor", featured: true },
+  { name: "Mango", secondaryName: "Mango", featured: true },
+  { name: "Tutti Frutti", secondaryName: "Tutti Frutti", featured: true },
+  { name: "Orange", secondaryName: "Orange Flavor", featured: true },
+  { name: "Vanilla", secondaryName: "Vanilla Flavor", featured: true },
 ];
 
 async function api(method, path, token, body) {
@@ -130,8 +130,8 @@ async function main() {
       sortOrder: 20,
       imageUrl: menuImageUrl,
       items: [
-        { name: "Single Cone Scoop", secondaryName: "سنگل کون", price: 80, featured: true, sortOrder: 0, imageUrl: menuImageUrl },
-        { name: "Double Cone Scoop", secondaryName: "ڈبل کون", price: 150, featured: true, sortOrder: 1, imageUrl: menuImageUrl },
+        { name: "Single Cone Scoop", secondaryName: "Single Cone", price: 80, featured: true, sortOrder: 0, imageUrl: menuImageUrl },
+        { name: "Double Cone Scoop", secondaryName: "Double Cone", price: 150, featured: true, sortOrder: 1, imageUrl: menuImageUrl },
       ],
     },
     {
@@ -139,10 +139,10 @@ async function main() {
       sortOrder: 30,
       imageUrl: menuImageUrl,
       items: [
-        { name: "One Scoop", secondaryName: "ایک اسکوپ", price: 70, featured: true, sortOrder: 0, imageUrl: menuImageUrl },
-        { name: "Two Scoops", secondaryName: "دو اسکوپ", price: 140, sortOrder: 1, imageUrl: menuImageUrl },
-        { name: "Three Scoops", secondaryName: "تین اسکوپ", price: 210, sortOrder: 2, imageUrl: menuImageUrl },
-        { name: "Four Scoops", secondaryName: "چار اسکوپ", price: 280, sortOrder: 3, imageUrl: menuImageUrl },
+        { name: "One Scoop", secondaryName: "One Scoop", price: 70, featured: true, sortOrder: 0, imageUrl: menuImageUrl },
+        { name: "Two Scoops", secondaryName: "Two Scoops", price: 140, sortOrder: 1, imageUrl: menuImageUrl },
+        { name: "Three Scoops", secondaryName: "Three Scoops", price: 210, sortOrder: 2, imageUrl: menuImageUrl },
+        { name: "Four Scoops", secondaryName: "Four Scoops", price: 280, sortOrder: 3, imageUrl: menuImageUrl },
       ],
     },
     {
@@ -150,10 +150,10 @@ async function main() {
       sortOrder: 40,
       imageUrl: menuImageUrl,
       items: [
-        { name: "Six Scoops", secondaryName: "چھ اسکوپ", price: 420, sortOrder: 0, imageUrl: menuImageUrl },
-        { name: "Eight Scoops", secondaryName: "آٹھ اسکوپ", price: 560, sortOrder: 1, imageUrl: menuImageUrl },
-        { name: "Ten Scoops", secondaryName: "دس اسکوپ", price: 700, featured: true, sortOrder: 2, imageUrl: menuImageUrl },
-        { name: "Twelve Scoops", secondaryName: "بارہ اسکوپ", price: 840, featured: true, sortOrder: 3, imageUrl: menuImageUrl },
+        { name: "Six Scoops", secondaryName: "Six Scoops", price: 420, sortOrder: 0, imageUrl: menuImageUrl },
+        { name: "Eight Scoops", secondaryName: "Eight Scoops", price: 560, sortOrder: 1, imageUrl: menuImageUrl },
+        { name: "Ten Scoops", secondaryName: "Ten Scoops", price: 700, featured: true, sortOrder: 2, imageUrl: menuImageUrl },
+        { name: "Twelve Scoops", secondaryName: "Twelve Scoops", price: 840, featured: true, sortOrder: 3, imageUrl: menuImageUrl },
       ],
     },
   ];
