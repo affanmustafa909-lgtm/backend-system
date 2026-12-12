@@ -82,7 +82,7 @@ export function buildOtpAuthUrl(opts: {
   accountName: string;
   issuer?: string;
 }): string {
-  const issuer = opts.issuer ?? "Zivra";
+  const issuer = opts.issuer ?? "Azra OS";
   const label = encodeURIComponent(`${issuer}:${opts.accountName}`);
   const params = new URLSearchParams({
     secret: opts.secret,

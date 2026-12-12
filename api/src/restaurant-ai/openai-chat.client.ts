@@ -104,8 +104,8 @@ export async function chatCompletions(input: {
     "Content-Type": "application/json",
   };
   if (input.provider === "openrouter" || url.includes("openrouter.ai")) {
-    headers["HTTP-Referer"] = process.env.APP_PUBLIC_URL?.trim() || "https://zivra.app";
-    headers["X-Title"] = "Zivra Restaurant AI";
+    headers["HTTP-Referer"] = process.env.APP_PUBLIC_URL?.trim() || "https://azraos.app";
+    headers["X-Title"] = "Azra OS Restaurant AI";
   }
 
   const res = await fetch(url, {

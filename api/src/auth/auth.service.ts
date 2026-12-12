@@ -1175,7 +1175,7 @@ export class AuthService implements OnModuleInit {
       otpauthUrl: buildOtpAuthUrl({
         secret,
         accountName: row.email,
-        issuer: "Zivra Super Admin",
+        issuer: "Azra OS Super Admin",
       }),
     };
   }

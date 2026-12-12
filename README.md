@@ -72,4 +72,4 @@ docker compose -f backend/docker-compose.yml --env-file backend/.env.docker up -
 Health: https://backend-system-production-28a3.up.railway.app/health
 
 Ice Cream Bar desktop auto-update (separate repo): https://github.com/basir2353/ice-cream-bar-updates  
-Zivra desktop updates: https://github.com/basir2353/zivra-desktop-updates · Distribution: https://github.com/basir2353/zivra-distribution-updates · Mobile: https://github.com/basir2353/zivra-mobile-updates
+Azra OS desktop updates: https://github.com/basir2353/zivra-desktop-updates · Distribution: https://github.com/basir2353/zivra-distribution-updates · Mobile: https://github.com/basir2353/zivra-mobile-updates

@@ -511,7 +511,7 @@ export class RestaurantAiService implements OnModuleInit {
     const history = historyRows.reverse();
     const toolDefs = this.tools.toolDefinitionsFor(user.permissions ?? []);
     const systemPrompt = [
-      "You are Zivra Restaurant AI for this restaurant tenant.",
+      "You are Azra OS Restaurant AI for this restaurant tenant.",
       "Use only tool numbers. Never invent figures. Currency is PKR.",
       "Skip CRM and inventory todaysConsumption. Forecasts are estimates only.",
       "For normal questions: lead with key numbers, then 2–4 short bullets.",
