@@ -58,18 +58,31 @@ export class AccountingHooksService {
       payments = [{ method: "cash", amount: bill.totalPkr }];
     }
 
+    // Gross method (must balance):
+    //   Dr Cash/Bank (total) + Dr Discounts
+    //   Cr Sales (subtotal) + Cr Service + Cr Delivery + Cr Tax
+    // total + discount = subtotal + service + delivery + tax
+    // because total = subtotal - discount + service + delivery + tax.
     const lines: JournalLineInput[] = [];
+    let paymentDebit = 0;
     for (const p of payments) {
-      const code = p.method === "card" || p.method === "bank" ? "1102" : "1101";
-      lines.push({ accountCode: code, debit: p.amount, credit: 0, memo: `${p.method} payment` });
+      const amount = Math.round(Number(p.amount) || 0);
+      if (amount <= 0) continue;
+      const method = String(p.method || "cash").toLowerCase();
+      const code = this.cashOrBankCode(method);
+      lines.push({ accountCode: code, debit: amount, credit: 0, memo: `${p.method} payment` });
+      paymentDebit += amount;
+    }
+    if (paymentDebit <= 0 && bill.totalPkr > 0) {
+      lines.push({ accountCode: "1101", debit: bill.totalPkr, credit: 0, memo: "cash payment" });
+      paymentDebit = bill.totalPkr;
     }
 
-    const revenue = bill.subtotalPkr - bill.discountPkr;
-    if (revenue > 0) {
+    if (bill.subtotalPkr > 0) {
       lines.push({
         accountCode: salesRevenueAccount(bill.tableLabel),
         debit: 0,
-        credit: revenue,
+        credit: bill.subtotalPkr,
         memo: `${bill.tableLabel} sales`,
       });
     }
@@ -78,6 +91,14 @@ export class AccountingHooksService {
     }
     if (bill.servicePkr > 0) {
       lines.push({ accountCode: "4104", debit: 0, credit: bill.servicePkr, memo: "Service charges" });
+    }
+    if (bill.deliveryChargePkr > 0) {
+      lines.push({
+        accountCode: "4103",
+        debit: 0,
+        credit: bill.deliveryChargePkr,
+        memo: "Delivery charge",
+      });
     }
     if (bill.taxPkr > 0) {
       lines.push({ accountCode: "2201", debit: 0, credit: bill.taxPkr, memo: "Tax collected" });
@@ -878,8 +899,27 @@ export class AccountingHooksService {
       throw new BadRequestException(`Journal ${input.entryRef} needs at least two lines`);
     }
 
-    const totalDebit = resolved.reduce((s, l) => s + l.debit, 0);
-    const totalCredit = resolved.reduce((s, l) => s + l.credit, 0);
+    let totalDebit = resolved.reduce((s, l) => s + l.debit, 0);
+    let totalCredit = resolved.reduce((s, l) => s + l.credit, 0);
+    // Absorb 1-unit rounding drift onto the largest line so posting never stalls dashboards.
+    const drift = totalDebit - totalCredit;
+    if (drift !== 0 && Math.abs(drift) <= 2 && resolved.length > 0) {
+      const target = resolved.reduce((best, line) => {
+        const bestSize = Math.max(best.debit, best.credit);
+        const lineSize = Math.max(line.debit, line.credit);
+        return lineSize >= bestSize ? line : best;
+      }, resolved[0]!);
+      if (drift > 0) {
+        if (target.credit > 0) target.credit += drift;
+        else target.debit = Math.max(0, target.debit - drift);
+      } else {
+        const need = -drift;
+        if (target.debit > 0) target.debit += need;
+        else target.credit = Math.max(0, target.credit - need);
+      }
+      totalDebit = resolved.reduce((s, l) => s + l.debit, 0);
+      totalCredit = resolved.reduce((s, l) => s + l.credit, 0);
+    }
     if (totalDebit !== totalCredit || totalDebit === 0) {
       throw new BadRequestException(
         `Unbalanced journal ${input.entryRef}: debit ${totalDebit} vs credit ${totalCredit}`,

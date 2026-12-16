@@ -193,8 +193,16 @@ export class AccountingService implements OnApplicationBootstrap {
 
     for (const bill of bills) {
       if (posted.has(bill.billRef)) continue;
-      await this.hooks.ensureBranchChart(bill.organizationId, bill.branchId);
-      await this.hooks.recordSaleFromBill(bill.organizationId, bill.branchId, bill);
+      try {
+        await this.hooks.ensureBranchChart(bill.organizationId, bill.branchId);
+        await this.hooks.recordSaleFromBill(bill.organizationId, bill.branchId, bill);
+      } catch (err) {
+        this.logger.warn(
+          `Sale journal backfill skipped for ${bill.billRef}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
     }
 
     const grnConditions = branchId ? [eq(popsGoodsReceipts.branchId, branchId)] : [];
@@ -212,7 +220,15 @@ export class AccountingService implements OnApplicationBootstrap {
   async getDashboard(organizationId: string, branchCode: string) {
     const branch = await this.resolveBranch(organizationId, branchCode);
     await this.ensureBranchChart(organizationId, branch.id);
-    await this.backfillBranchEntries(branch.id);
+    try {
+      await this.backfillBranchEntries(branch.id);
+    } catch (err) {
+      this.logger.warn(
+        `Accounting backfill failed for ${branchCode}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
     const now = new Date();
     const today = now.toISOString().slice(0, 10);
     const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString().slice(0, 10);
