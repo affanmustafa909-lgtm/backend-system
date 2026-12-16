@@ -8,21 +8,31 @@ import {
 } from "@nestjs/common";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type {
+  ApplyDutyTemplates,
+  BulkDutyAssignments,
   CreateAttendance,
+  CreateDutyStation,
+  CreateDutyTemplate,
   CreateEmployee,
   CreateEmployeeAdvance,
   CreateHrPayrollRun,
   CreateLeaveRequest,
   CreateStaffFood,
   PayPayroll,
+  SaveDutiesAsTemplates,
   UpdateAttendance,
+  UpdateDutyStation,
   UpdateEmployee,
   UpdateLeaveRequest,
+  UpsertDutyAssignment,
 } from "@platform/contracts";
 import {
   organizationMemberships,
   popsAttendance,
   popsBranches,
+  popsDutyAssignments,
+  popsDutyStations,
+  popsDutyTemplates,
   popsEmployeeAdvances,
   popsEmployees,
   popsLeaveRequests,
@@ -74,6 +84,15 @@ const EMPLOYEE_SEEDS = [
   },
 ] as const;
 
+const DEFAULT_DUTY_STATIONS = [
+  { code: "CASH-1", name: "Cash Counter 1", kind: "counter", sortOrder: 10 },
+  { code: "CASH-2", name: "Cash Counter 2", kind: "counter", sortOrder: 20 },
+  { code: "SERVE", name: "Serve Counter", kind: "counter", sortOrder: 30 },
+  { code: "KITCHEN", name: "Kitchen", kind: "kitchen", sortOrder: 40 },
+  { code: "FLOOR", name: "Floor / Waiter", kind: "floor", sortOrder: 50 },
+  { code: "DELIVERY", name: "Delivery", kind: "delivery", sortOrder: 60 },
+] as const;
+
 @Injectable()
 export class HrService implements OnModuleInit {
   private readonly logger = new Logger(HrService.name);
@@ -105,6 +124,7 @@ export class HrService implements OnModuleInit {
         ALTER TABLE pops_staff_food
         ADD COLUMN IF NOT EXISTS expense_id uuid
       `);
+      await this.ensureDutyTables();
       await this.seedDefaultBranch();
     })().catch((err) => {
       this.logger.warn(
@@ -159,6 +179,9 @@ export class HrService implements OnModuleInit {
       : null;
 
     const todaysAttendance = await this.loadAttendance(branch.id, today);
+    await this.ensureDutyStations(branch);
+    const todaysDuties = await this.loadDutyAssignments(branch.id, today, branch.code);
+    const assignedIds = new Set(todaysDuties.map((d) => d.employeeId));
     const payPeriodSummary = latestPayrollRow
       ? {
           periodStart: latestPayrollRow.periodStart,
@@ -180,6 +203,9 @@ export class HrService implements OnModuleInit {
       pendingLeave: pendingLeaveRows.length,
       latestPayroll: latestPayrollRow,
       todaysAttendance,
+      assignedToday: assignedIds.size,
+      unassignedToday: active.filter((e) => !assignedIds.has(e.id)).length,
+      todaysDuties,
       payPeriodSummary,
     };
   }
@@ -1196,6 +1222,337 @@ export class HrService implements OnModuleInit {
     return { ok: true };
   }
 
+  async listDutyStations(organizationId: string, branchCode: string) {
+    const branch = await this.resolveBranch(organizationId, branchCode);
+    await this.ensureDutyStations(branch);
+    const rows = await this.db
+      .select()
+      .from(popsDutyStations)
+      .where(eq(popsDutyStations.branchId, branch.id))
+      .orderBy(asc(popsDutyStations.sortOrder), asc(popsDutyStations.name));
+    return {
+      branchCode: branch.code,
+      stations: rows.map((r) => this.mapDutyStation(r, branch.code)),
+    };
+  }
+
+  async createDutyStation(organizationId: string, input: CreateDutyStation) {
+    const branch = await this.resolveBranch(organizationId, input.branchCode);
+    await this.ensureDutyTables();
+    const code = input.code.trim().toUpperCase();
+    const [existing] = await this.db
+      .select({ id: popsDutyStations.id })
+      .from(popsDutyStations)
+      .where(and(eq(popsDutyStations.branchId, branch.id), eq(popsDutyStations.code, code)))
+      .limit(1);
+    if (existing) throw new BadRequestException(`Station code already exists: ${code}`);
+
+    const [row] = await this.db
+      .insert(popsDutyStations)
+      .values({
+        organizationId,
+        branchId: branch.id,
+        code,
+        name: input.name.trim(),
+        kind: input.kind ?? "counter",
+        sortOrder: input.sortOrder ?? 100,
+        isActive: "true",
+      })
+      .returning();
+    if (!row) throw new BadRequestException("Failed to create station");
+    return this.mapDutyStation(row, branch.code);
+  }
+
+  async updateDutyStation(organizationId: string, stationId: string, input: UpdateDutyStation) {
+    const [row] = await this.db
+      .select()
+      .from(popsDutyStations)
+      .where(eq(popsDutyStations.id, stationId))
+      .limit(1);
+    if (!row || row.organizationId !== organizationId) {
+      throw new NotFoundException("Station not found");
+    }
+    await this.db
+      .update(popsDutyStations)
+      .set({
+        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+        ...(input.kind !== undefined ? { kind: input.kind } : {}),
+        ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
+        ...(input.isActive !== undefined ? { isActive: input.isActive ? "true" : "false" } : {}),
+      })
+      .where(eq(popsDutyStations.id, stationId));
+    const branch = await this.getBranchById(row.branchId);
+    const [updated] = await this.db
+      .select()
+      .from(popsDutyStations)
+      .where(eq(popsDutyStations.id, stationId))
+      .limit(1);
+    return this.mapDutyStation(updated!, branch.code);
+  }
+
+  async getDutyBoard(organizationId: string, branchCode: string, date?: string) {
+    const branch = await this.resolveBranch(organizationId, branchCode);
+    await this.seedBranchIfEmpty(branch);
+    await this.ensureDutyStations(branch);
+    const dutyDate = date?.trim() || new Date().toISOString().slice(0, 10);
+    const stations = (
+      await this.db
+        .select()
+        .from(popsDutyStations)
+        .where(and(eq(popsDutyStations.branchId, branch.id), eq(popsDutyStations.isActive, "true")))
+        .orderBy(asc(popsDutyStations.sortOrder), asc(popsDutyStations.name))
+    ).map((r) => this.mapDutyStation(r, branch.code));
+
+    const assignments = await this.loadDutyAssignments(branch.id, dutyDate, branch.code);
+    const assigned = new Set(assignments.map((a) => a.employeeId));
+    const employees = (await this.loadEmployees(branch.id)).filter(
+      (e) => e.employmentStatus === "active",
+    );
+    const unassignedEmployees = employees
+      .filter((e) => !assigned.has(e.id))
+      .map((e) => ({
+        id: e.id,
+        employeeCode: e.employeeCode,
+        displayName: e.displayName,
+        jobTitle: e.jobTitle,
+        shiftLabel: e.shiftLabel,
+      }));
+    const templates = await this.loadDutyTemplates(branch.id, branch.code);
+
+    return {
+      branchCode: branch.code,
+      date: dutyDate,
+      stations,
+      assignments,
+      unassignedEmployees,
+      templates,
+    };
+  }
+
+  async upsertDutyAssignment(organizationId: string, input: UpsertDutyAssignment) {
+    const branch = await this.resolveBranch(organizationId, input.branchCode);
+    await this.getEmployee(organizationId, input.employeeId);
+    await this.getDutyStation(organizationId, input.stationId, branch.id);
+
+    const [existing] = await this.db
+      .select()
+      .from(popsDutyAssignments)
+      .where(
+        and(
+          eq(popsDutyAssignments.branchId, branch.id),
+          eq(popsDutyAssignments.dutyDate, input.dutyDate),
+          eq(popsDutyAssignments.employeeId, input.employeeId),
+        ),
+      )
+      .limit(1);
+
+    if (existing) {
+      await this.db
+        .update(popsDutyAssignments)
+        .set({
+          stationId: input.stationId,
+          shiftLabel: input.shiftLabel?.trim() || null,
+          notes: input.notes?.trim() || null,
+          source: "manual",
+        })
+        .where(eq(popsDutyAssignments.id, existing.id));
+    } else {
+      await this.db.insert(popsDutyAssignments).values({
+        organizationId,
+        branchId: branch.id,
+        dutyDate: input.dutyDate,
+        employeeId: input.employeeId,
+        stationId: input.stationId,
+        shiftLabel: input.shiftLabel?.trim() || null,
+        notes: input.notes?.trim() || null,
+        source: "manual",
+      });
+    }
+
+    return this.getDutyBoard(organizationId, branch.code, input.dutyDate);
+  }
+
+  async bulkUpsertDutyAssignments(organizationId: string, input: BulkDutyAssignments) {
+    const branch = await this.resolveBranch(organizationId, input.branchCode);
+    for (const row of input.assignments) {
+      await this.upsertDutyAssignment(organizationId, {
+        branchCode: branch.code,
+        dutyDate: input.dutyDate,
+        employeeId: row.employeeId,
+        stationId: row.stationId,
+        shiftLabel: row.shiftLabel,
+        notes: row.notes,
+      });
+    }
+    return this.getDutyBoard(organizationId, branch.code, input.dutyDate);
+  }
+
+  async deleteDutyAssignment(organizationId: string, assignmentId: string) {
+    const [row] = await this.db
+      .select()
+      .from(popsDutyAssignments)
+      .where(eq(popsDutyAssignments.id, assignmentId))
+      .limit(1);
+    if (!row || row.organizationId !== organizationId) {
+      throw new NotFoundException("Duty assignment not found");
+    }
+    await this.db.delete(popsDutyAssignments).where(eq(popsDutyAssignments.id, assignmentId));
+    const branch = await this.getBranchById(row.branchId);
+    return this.getDutyBoard(organizationId, branch.code, row.dutyDate);
+  }
+
+  async listDutyTemplates(organizationId: string, branchCode: string) {
+    const branch = await this.resolveBranch(organizationId, branchCode);
+    await this.ensureDutyStations(branch);
+    return {
+      branchCode: branch.code,
+      templates: await this.loadDutyTemplates(branch.id, branch.code),
+    };
+  }
+
+  async createDutyTemplate(organizationId: string, input: CreateDutyTemplate) {
+    const branch = await this.resolveBranch(organizationId, input.branchCode);
+    await this.getEmployee(organizationId, input.employeeId);
+    await this.getDutyStation(organizationId, input.stationId, branch.id);
+    const daysOfWeek = (input.daysOfWeek?.trim() || "daily").toLowerCase();
+
+    const [existing] = await this.db
+      .select()
+      .from(popsDutyTemplates)
+      .where(
+        and(
+          eq(popsDutyTemplates.branchId, branch.id),
+          eq(popsDutyTemplates.employeeId, input.employeeId),
+          eq(popsDutyTemplates.isActive, "true"),
+        ),
+      )
+      .limit(1);
+
+    if (existing) {
+      await this.db
+        .update(popsDutyTemplates)
+        .set({
+          stationId: input.stationId,
+          shiftLabel: input.shiftLabel?.trim() || null,
+          daysOfWeek,
+          notes: input.notes?.trim() || null,
+          isActive: "true",
+        })
+        .where(eq(popsDutyTemplates.id, existing.id));
+    } else {
+      await this.db.insert(popsDutyTemplates).values({
+        organizationId,
+        branchId: branch.id,
+        employeeId: input.employeeId,
+        stationId: input.stationId,
+        shiftLabel: input.shiftLabel?.trim() || null,
+        daysOfWeek,
+        notes: input.notes?.trim() || null,
+        isActive: "true",
+      });
+    }
+
+    return this.listDutyTemplates(organizationId, branch.code);
+  }
+
+  async deleteDutyTemplate(organizationId: string, templateId: string) {
+    const [row] = await this.db
+      .select()
+      .from(popsDutyTemplates)
+      .where(eq(popsDutyTemplates.id, templateId))
+      .limit(1);
+    if (!row || row.organizationId !== organizationId) {
+      throw new NotFoundException("Duty template not found");
+    }
+    await this.db
+      .update(popsDutyTemplates)
+      .set({ isActive: "false" })
+      .where(eq(popsDutyTemplates.id, templateId));
+    const branch = await this.getBranchById(row.branchId);
+    return this.listDutyTemplates(organizationId, branch.code);
+  }
+
+  /** Save today's (or a date's) counter assignments as recurring daily duties. */
+  async saveDutiesAsTemplates(organizationId: string, input: SaveDutiesAsTemplates) {
+    const branch = await this.resolveBranch(organizationId, input.branchCode);
+    const daysOfWeek = (input.daysOfWeek?.trim() || "daily").toLowerCase();
+    const assignments = await this.loadDutyAssignments(branch.id, input.dutyDate, branch.code);
+    if (assignments.length === 0) {
+      throw new BadRequestException("No assignments on this date to save as duties");
+    }
+
+    for (const a of assignments) {
+      await this.createDutyTemplate(organizationId, {
+        branchCode: branch.code,
+        employeeId: a.employeeId,
+        stationId: a.stationId,
+        shiftLabel: a.shiftLabel ?? undefined,
+        daysOfWeek,
+        notes: a.notes ?? undefined,
+      });
+    }
+
+    return this.listDutyTemplates(organizationId, branch.code);
+  }
+
+  /** Apply saved recurring duties onto a calendar date (e.g. every morning). */
+  async applyDutyTemplates(organizationId: string, input: ApplyDutyTemplates) {
+    const branch = await this.resolveBranch(organizationId, input.branchCode);
+    const dutyDate = input.dutyDate;
+    const weekday = String(new Date(`${dutyDate}T12:00:00Z`).getUTCDay());
+    const templates = (await this.loadDutyTemplates(branch.id, branch.code)).filter((t) => {
+      if (!t.isActive) return false;
+      if (t.daysOfWeek === "daily") return true;
+      return t.daysOfWeek.split(",").map((d) => d.trim()).includes(weekday);
+    });
+
+    if (input.replace) {
+      await this.db
+        .delete(popsDutyAssignments)
+        .where(
+          and(eq(popsDutyAssignments.branchId, branch.id), eq(popsDutyAssignments.dutyDate, dutyDate)),
+        );
+    }
+
+    for (const t of templates) {
+      const [existing] = await this.db
+        .select({ id: popsDutyAssignments.id })
+        .from(popsDutyAssignments)
+        .where(
+          and(
+            eq(popsDutyAssignments.branchId, branch.id),
+            eq(popsDutyAssignments.dutyDate, dutyDate),
+            eq(popsDutyAssignments.employeeId, t.employeeId),
+          ),
+        )
+        .limit(1);
+      if (existing) {
+        await this.db
+          .update(popsDutyAssignments)
+          .set({
+            stationId: t.stationId,
+            shiftLabel: t.shiftLabel,
+            notes: t.notes,
+            source: "template",
+          })
+          .where(eq(popsDutyAssignments.id, existing.id));
+      } else {
+        await this.db.insert(popsDutyAssignments).values({
+          organizationId,
+          branchId: branch.id,
+          dutyDate,
+          employeeId: t.employeeId,
+          stationId: t.stationId,
+          shiftLabel: t.shiftLabel,
+          notes: t.notes,
+          source: "template",
+        });
+      }
+    }
+
+    return this.getDutyBoard(organizationId, branch.code, dutyDate);
+  }
+
   /** Build per-employee slips when payroll lines were not stored (e.g. accounting-only run). */
   private async syntheticSlipsForRun(
     run: typeof popsPayrollRuns.$inferSelect,
@@ -1478,12 +1835,184 @@ export class HrService implements OnModuleInit {
     return branch;
   }
 
+  private async ensureDutyTables(): Promise<void> {
+    await this.db.execute(sql`
+      CREATE TABLE IF NOT EXISTS pops_duty_stations (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        branch_id uuid NOT NULL REFERENCES pops_branches(id) ON DELETE CASCADE,
+        code text NOT NULL,
+        name text NOT NULL,
+        kind text NOT NULL DEFAULT 'counter',
+        sort_order integer NOT NULL DEFAULT 0,
+        is_active text NOT NULL DEFAULT 'true',
+        created_at timestamptz NOT NULL DEFAULT now()
+      )
+    `);
+    await this.db.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS pops_duty_stations_branch_code_uq
+      ON pops_duty_stations (branch_id, code)
+    `);
+    await this.db.execute(sql`
+      CREATE TABLE IF NOT EXISTS pops_duty_templates (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        branch_id uuid NOT NULL REFERENCES pops_branches(id) ON DELETE CASCADE,
+        employee_id uuid NOT NULL REFERENCES pops_employees(id) ON DELETE CASCADE,
+        station_id uuid NOT NULL REFERENCES pops_duty_stations(id) ON DELETE CASCADE,
+        shift_label text,
+        days_of_week text NOT NULL DEFAULT 'daily',
+        notes text,
+        is_active text NOT NULL DEFAULT 'true',
+        created_at timestamptz NOT NULL DEFAULT now()
+      )
+    `);
+    await this.db.execute(sql`
+      CREATE TABLE IF NOT EXISTS pops_duty_assignments (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        branch_id uuid NOT NULL REFERENCES pops_branches(id) ON DELETE CASCADE,
+        duty_date date NOT NULL,
+        employee_id uuid NOT NULL REFERENCES pops_employees(id) ON DELETE CASCADE,
+        station_id uuid NOT NULL REFERENCES pops_duty_stations(id) ON DELETE CASCADE,
+        shift_label text,
+        notes text,
+        source text NOT NULL DEFAULT 'manual',
+        created_at timestamptz NOT NULL DEFAULT now()
+      )
+    `);
+    await this.db.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS pops_duty_assignments_day_emp_uq
+      ON pops_duty_assignments (branch_id, duty_date, employee_id)
+    `);
+  }
+
+  private async ensureDutyStations(branch: typeof popsBranches.$inferSelect): Promise<void> {
+    await this.ensureDutyTables();
+    const [existing] = await this.db
+      .select({ id: popsDutyStations.id })
+      .from(popsDutyStations)
+      .where(eq(popsDutyStations.branchId, branch.id))
+      .limit(1);
+    if (existing) return;
+
+    for (const seed of DEFAULT_DUTY_STATIONS) {
+      await this.db.insert(popsDutyStations).values({
+        organizationId: branch.organizationId,
+        branchId: branch.id,
+        code: seed.code,
+        name: seed.name,
+        kind: seed.kind,
+        sortOrder: seed.sortOrder,
+        isActive: "true",
+      });
+    }
+  }
+
+  private async getDutyStation(organizationId: string, stationId: string, branchId: string) {
+    const [row] = await this.db
+      .select()
+      .from(popsDutyStations)
+      .where(eq(popsDutyStations.id, stationId))
+      .limit(1);
+    if (!row || row.organizationId !== organizationId || row.branchId !== branchId) {
+      throw new NotFoundException("Duty station not found");
+    }
+    return row;
+  }
+
+  private mapDutyStation(row: typeof popsDutyStations.$inferSelect, branchCode: string) {
+    const allowed = new Set(["counter", "kitchen", "floor", "delivery", "other"]);
+    const kind = (
+      allowed.has(row.kind) ? row.kind : "other"
+    ) as "counter" | "kitchen" | "floor" | "delivery" | "other";
+    return {
+      id: row.id,
+      code: row.code,
+      name: row.name,
+      kind,
+      sortOrder: row.sortOrder,
+      isActive: row.isActive !== "false",
+      branchCode,
+      createdAt: row.createdAt.toISOString(),
+    };
+  }
+
+  private async loadDutyAssignments(branchId: string, dutyDate: string, branchCode: string) {
+    const rows = await this.db
+      .select({
+        assignment: popsDutyAssignments,
+        employee: popsEmployees,
+        station: popsDutyStations,
+      })
+      .from(popsDutyAssignments)
+      .innerJoin(popsEmployees, eq(popsEmployees.id, popsDutyAssignments.employeeId))
+      .innerJoin(popsDutyStations, eq(popsDutyStations.id, popsDutyAssignments.stationId))
+      .where(and(eq(popsDutyAssignments.branchId, branchId), eq(popsDutyAssignments.dutyDate, dutyDate)))
+      .orderBy(asc(popsDutyStations.sortOrder), asc(popsEmployees.employeeCode));
+
+    return rows.map(({ assignment, employee, station }) => {
+      const mapped = this.mapDutyStation(station, branchCode);
+      return {
+        id: assignment.id,
+        dutyDate: assignment.dutyDate,
+        employeeId: employee.id,
+        employeeCode: employee.employeeCode,
+        employeeName: employee.displayName,
+        jobTitle: employee.jobTitle,
+        stationId: station.id,
+        stationCode: station.code,
+        stationName: station.name,
+        stationKind: mapped.kind,
+        shiftLabel: assignment.shiftLabel ?? employee.shiftLabel,
+        notes: assignment.notes,
+        source: (assignment.source === "template" ? "template" : "manual") as "manual" | "template",
+        createdAt: assignment.createdAt.toISOString(),
+      };
+    });
+  }
+
+  private async loadDutyTemplates(branchId: string, branchCode: string) {
+    const rows = await this.db
+      .select({
+        template: popsDutyTemplates,
+        employee: popsEmployees,
+        station: popsDutyStations,
+      })
+      .from(popsDutyTemplates)
+      .innerJoin(popsEmployees, eq(popsEmployees.id, popsDutyTemplates.employeeId))
+      .innerJoin(popsDutyStations, eq(popsDutyStations.id, popsDutyTemplates.stationId))
+      .where(and(eq(popsDutyTemplates.branchId, branchId), eq(popsDutyTemplates.isActive, "true")))
+      .orderBy(asc(popsDutyStations.sortOrder), asc(popsEmployees.employeeCode));
+
+    return rows.map(({ template, employee, station }) => {
+      const mapped = this.mapDutyStation(station, branchCode);
+      return {
+        id: template.id,
+        employeeId: employee.id,
+        employeeCode: employee.employeeCode,
+        employeeName: employee.displayName,
+        jobTitle: employee.jobTitle,
+        stationId: station.id,
+        stationCode: station.code,
+        stationName: station.name,
+        stationKind: mapped.kind,
+        shiftLabel: template.shiftLabel ?? employee.shiftLabel,
+        daysOfWeek: template.daysOfWeek,
+        notes: template.notes,
+        isActive: template.isActive !== "false",
+        createdAt: template.createdAt.toISOString(),
+      };
+    });
+  }
+
   private async seedDefaultBranch(): Promise<void> {
     const branches = await this.db.select().from(popsBranches).limit(1);
     const branch = branches[0];
     if (branch) {
       await this.seedBranchIfEmpty(branch);
       await this.ensureDemoHrActivity(branch);
+      await this.ensureDutyStations(branch);
     }
   }
 

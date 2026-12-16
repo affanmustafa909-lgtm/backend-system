@@ -12,6 +12,9 @@ export type DataResetScope = "hr" | "restaurant" | "all";
  */
 const HR_DELETE_TABLES: readonly string[] = [
   "pops_payroll_runs",
+  "pops_duty_assignments",
+  "pops_duty_templates",
+  "pops_duty_stations",
   "pops_attendance",
   "pops_leave_requests",
   "pops_staff_food",

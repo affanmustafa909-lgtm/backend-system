@@ -136,3 +136,69 @@ export const popsEmployeeAdvances = pgTable("pops_employee_advances", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   settledAt: timestamp("settled_at", { withTimezone: true }),
 });
+
+/** Physical counters / stations staff can be assigned to (Cash 1, Kitchen, Floor…). */
+export const popsDutyStations = pgTable("pops_duty_stations", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  branchId: uuid("branch_id")
+    .notNull()
+    .references(() => popsBranches.id, { onDelete: "cascade" }),
+  code: text("code").notNull(),
+  name: text("name").notNull(),
+  /** counter | kitchen | floor | delivery | other */
+  kind: text("kind").notNull().default("counter"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  isActive: text("is_active").notNull().default("true"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Saved recurring duty (every day or selected weekdays).
+ * daysOfWeek: "daily" or comma list 0–6 (Sun–Sat).
+ */
+export const popsDutyTemplates = pgTable("pops_duty_templates", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  branchId: uuid("branch_id")
+    .notNull()
+    .references(() => popsBranches.id, { onDelete: "cascade" }),
+  employeeId: uuid("employee_id")
+    .notNull()
+    .references(() => popsEmployees.id, { onDelete: "cascade" }),
+  stationId: uuid("station_id")
+    .notNull()
+    .references(() => popsDutyStations.id, { onDelete: "cascade" }),
+  shiftLabel: text("shift_label"),
+  daysOfWeek: text("days_of_week").notNull().default("daily"),
+  notes: text("notes"),
+  isActive: text("is_active").notNull().default("true"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Concrete staff → counter assignment for a calendar day. */
+export const popsDutyAssignments = pgTable("pops_duty_assignments", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  branchId: uuid("branch_id")
+    .notNull()
+    .references(() => popsBranches.id, { onDelete: "cascade" }),
+  dutyDate: date("duty_date").notNull(),
+  employeeId: uuid("employee_id")
+    .notNull()
+    .references(() => popsEmployees.id, { onDelete: "cascade" }),
+  stationId: uuid("station_id")
+    .notNull()
+    .references(() => popsDutyStations.id, { onDelete: "cascade" }),
+  shiftLabel: text("shift_label"),
+  notes: text("notes"),
+  /** manual | template */
+  source: text("source").notNull().default("manual"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

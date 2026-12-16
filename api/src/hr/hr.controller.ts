@@ -1,15 +1,22 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from "@nestjs/common";
 import {
+  applyDutyTemplatesSchema,
+  bulkDutyAssignmentsSchema,
   createAttendanceSchema,
+  createDutyStationSchema,
+  createDutyTemplateSchema,
   createEmployeeAdvanceSchema,
   createEmployeeSchema,
   createHrPayrollRunSchema,
   createLeaveRequestSchema,
   createStaffFoodSchema,
   payPayrollSchema,
+  saveDutiesAsTemplatesSchema,
   updateAttendanceSchema,
+  updateDutyStationSchema,
   updateEmployeeSchema,
   updateLeaveRequestSchema,
+  upsertDutyAssignmentSchema,
 } from "@platform/contracts";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
@@ -216,5 +223,98 @@ export class HrController {
   @RequirePermissions("pops.hr.manage")
   deleteStaffFood(@CurrentUser() user: AccessJwtPayload, @Param("recordId") recordId: string) {
     return this.hr.deleteStaffFood(user.organizationId, recordId);
+  }
+
+  @Get("stations")
+  @RequirePermissions("pops.read")
+  listStations(@CurrentUser() user: AccessJwtPayload, @Query("branchCode") branchCode: string) {
+    return this.hr.listDutyStations(user.organizationId, branchCode?.trim() ?? "");
+  }
+
+  @Post("stations")
+  @RequirePermissions("pops.hr.manage")
+  createStation(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    return this.hr.createDutyStation(user.organizationId, createDutyStationSchema.parse(body));
+  }
+
+  @Patch("stations/:stationId")
+  @RequirePermissions("pops.hr.manage")
+  updateStation(
+    @CurrentUser() user: AccessJwtPayload,
+    @Param("stationId") stationId: string,
+    @Body() body: unknown,
+  ) {
+    return this.hr.updateDutyStation(
+      user.organizationId,
+      stationId,
+      updateDutyStationSchema.parse(body),
+    );
+  }
+
+  @Get("duties")
+  @RequirePermissions("pops.read")
+  getDutyBoard(
+    @CurrentUser() user: AccessJwtPayload,
+    @Query("branchCode") branchCode: string,
+    @Query("date") date?: string,
+  ) {
+    return this.hr.getDutyBoard(user.organizationId, branchCode?.trim() ?? "", date);
+  }
+
+  @Post("duties")
+  @RequirePermissions("pops.hr.manage")
+  upsertDuty(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    return this.hr.upsertDutyAssignment(user.organizationId, upsertDutyAssignmentSchema.parse(body));
+  }
+
+  @Post("duties/bulk")
+  @RequirePermissions("pops.hr.manage")
+  bulkDuties(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    return this.hr.bulkUpsertDutyAssignments(
+      user.organizationId,
+      bulkDutyAssignmentsSchema.parse(body),
+    );
+  }
+
+  @Delete("duties/:assignmentId")
+  @RequirePermissions("pops.hr.manage")
+  deleteDuty(@CurrentUser() user: AccessJwtPayload, @Param("assignmentId") assignmentId: string) {
+    return this.hr.deleteDutyAssignment(user.organizationId, assignmentId);
+  }
+
+  @Get("duty-templates")
+  @RequirePermissions("pops.read")
+  listDutyTemplates(@CurrentUser() user: AccessJwtPayload, @Query("branchCode") branchCode: string) {
+    return this.hr.listDutyTemplates(user.organizationId, branchCode?.trim() ?? "");
+  }
+
+  @Post("duty-templates")
+  @RequirePermissions("pops.hr.manage")
+  createDutyTemplate(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    return this.hr.createDutyTemplate(user.organizationId, createDutyTemplateSchema.parse(body));
+  }
+
+  @Delete("duty-templates/:templateId")
+  @RequirePermissions("pops.hr.manage")
+  deleteDutyTemplate(
+    @CurrentUser() user: AccessJwtPayload,
+    @Param("templateId") templateId: string,
+  ) {
+    return this.hr.deleteDutyTemplate(user.organizationId, templateId);
+  }
+
+  @Post("duties/save-as-templates")
+  @RequirePermissions("pops.hr.manage")
+  saveDutiesAsTemplates(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    return this.hr.saveDutiesAsTemplates(
+      user.organizationId,
+      saveDutiesAsTemplatesSchema.parse(body),
+    );
+  }
+
+  @Post("duties/apply-templates")
+  @RequirePermissions("pops.hr.manage")
+  applyDutyTemplates(@CurrentUser() user: AccessJwtPayload, @Body() body: unknown) {
+    return this.hr.applyDutyTemplates(user.organizationId, applyDutyTemplatesSchema.parse(body));
   }
 }

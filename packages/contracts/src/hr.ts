@@ -223,6 +223,133 @@ export const salarySlipSchema = z.object({
   paidAt: z.string().nullable(),
 });
 
+export const dutyStationKindSchema = z.enum(["counter", "kitchen", "floor", "delivery", "other"]);
+
+export const dutyStationSchema = z.object({
+  id: z.string().uuid(),
+  code: z.string(),
+  name: z.string(),
+  kind: dutyStationKindSchema,
+  sortOrder: z.number().int(),
+  isActive: z.boolean(),
+  branchCode: z.string(),
+  createdAt: z.string(),
+});
+
+export const createDutyStationSchema = z.object({
+  branchCode: z.string().min(1),
+  code: z.string().min(1).max(24),
+  name: z.string().min(1).max(80),
+  kind: dutyStationKindSchema.optional(),
+  sortOrder: z.number().int().optional(),
+});
+
+export const updateDutyStationSchema = z.object({
+  name: z.string().min(1).max(80).optional(),
+  kind: dutyStationKindSchema.optional(),
+  sortOrder: z.number().int().optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const dutyAssignmentSchema = z.object({
+  id: z.string().uuid(),
+  dutyDate: z.string(),
+  employeeId: z.string().uuid(),
+  employeeCode: z.string(),
+  employeeName: z.string(),
+  jobTitle: z.string(),
+  stationId: z.string().uuid(),
+  stationCode: z.string(),
+  stationName: z.string(),
+  stationKind: dutyStationKindSchema,
+  shiftLabel: z.string().nullable(),
+  notes: z.string().nullable(),
+  source: z.enum(["manual", "template"]),
+  createdAt: z.string(),
+});
+
+export const upsertDutyAssignmentSchema = z.object({
+  branchCode: z.string().min(1),
+  dutyDate: z.string().min(1),
+  employeeId: z.string().uuid(),
+  stationId: z.string().uuid(),
+  shiftLabel: z.string().max(32).optional(),
+  notes: z.string().max(500).optional(),
+});
+
+export const bulkDutyAssignmentsSchema = z.object({
+  branchCode: z.string().min(1),
+  dutyDate: z.string().min(1),
+  assignments: z
+    .array(
+      z.object({
+        employeeId: z.string().uuid(),
+        stationId: z.string().uuid(),
+        shiftLabel: z.string().max(32).optional(),
+        notes: z.string().max(500).optional(),
+      }),
+    )
+    .max(200),
+});
+
+export const dutyTemplateSchema = z.object({
+  id: z.string().uuid(),
+  employeeId: z.string().uuid(),
+  employeeCode: z.string(),
+  employeeName: z.string(),
+  jobTitle: z.string(),
+  stationId: z.string().uuid(),
+  stationCode: z.string(),
+  stationName: z.string(),
+  stationKind: dutyStationKindSchema,
+  shiftLabel: z.string().nullable(),
+  /** "daily" or "0,1,2,3,4,5,6" (Sun–Sat). */
+  daysOfWeek: z.string(),
+  notes: z.string().nullable(),
+  isActive: z.boolean(),
+  createdAt: z.string(),
+});
+
+export const createDutyTemplateSchema = z.object({
+  branchCode: z.string().min(1),
+  employeeId: z.string().uuid(),
+  stationId: z.string().uuid(),
+  shiftLabel: z.string().max(32).optional(),
+  daysOfWeek: z.string().min(1).max(32).optional(),
+  notes: z.string().max(500).optional(),
+});
+
+export const saveDutiesAsTemplatesSchema = z.object({
+  branchCode: z.string().min(1),
+  dutyDate: z.string().min(1),
+  /** Default "daily" — staff keep this counter every day. */
+  daysOfWeek: z.string().min(1).max(32).optional(),
+});
+
+export const applyDutyTemplatesSchema = z.object({
+  branchCode: z.string().min(1),
+  dutyDate: z.string().min(1),
+  /** When true, clear existing assignments for that date first. */
+  replace: z.boolean().optional(),
+});
+
+export const dutyBoardSchema = z.object({
+  branchCode: z.string(),
+  date: z.string(),
+  stations: z.array(dutyStationSchema),
+  assignments: z.array(dutyAssignmentSchema),
+  unassignedEmployees: z.array(
+    z.object({
+      id: z.string().uuid(),
+      employeeCode: z.string(),
+      displayName: z.string(),
+      jobTitle: z.string(),
+      shiftLabel: z.string().nullable(),
+    }),
+  ),
+  templates: z.array(dutyTemplateSchema),
+});
+
 export const hrDashboardSchema = z.object({
   branchCode: z.string(),
   activeEmployees: z.number(),
@@ -232,6 +359,9 @@ export const hrDashboardSchema = z.object({
   pendingLeave: z.number(),
   latestPayroll: hrPayrollRunSchema.nullable(),
   todaysAttendance: z.array(attendanceRecordSchema),
+  assignedToday: z.number().optional().default(0),
+  unassignedToday: z.number().optional().default(0),
+  todaysDuties: z.array(dutyAssignmentSchema).optional().default([]),
   payPeriodSummary: z
     .object({
       periodStart: z.string(),
@@ -261,6 +391,17 @@ export type CreateHrPayrollRun = z.infer<typeof createHrPayrollRunSchema>;
 export type PayPayroll = z.infer<typeof payPayrollSchema>;
 export type SalarySlip = z.infer<typeof salarySlipSchema>;
 export type HrDashboard = z.infer<typeof hrDashboardSchema>;
+export type DutyStation = z.infer<typeof dutyStationSchema>;
+export type CreateDutyStation = z.infer<typeof createDutyStationSchema>;
+export type UpdateDutyStation = z.infer<typeof updateDutyStationSchema>;
+export type DutyAssignment = z.infer<typeof dutyAssignmentSchema>;
+export type UpsertDutyAssignment = z.infer<typeof upsertDutyAssignmentSchema>;
+export type BulkDutyAssignments = z.infer<typeof bulkDutyAssignmentsSchema>;
+export type DutyTemplate = z.infer<typeof dutyTemplateSchema>;
+export type CreateDutyTemplate = z.infer<typeof createDutyTemplateSchema>;
+export type SaveDutiesAsTemplates = z.infer<typeof saveDutiesAsTemplatesSchema>;
+export type ApplyDutyTemplates = z.infer<typeof applyDutyTemplatesSchema>;
+export type DutyBoard = z.infer<typeof dutyBoardSchema>;
 
 export const staffFoodConsumerTypeSchema = z.enum(["staff", "guest"]);
 
