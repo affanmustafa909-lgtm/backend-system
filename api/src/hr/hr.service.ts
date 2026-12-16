@@ -116,6 +116,7 @@ export class HrService implements OnModuleInit {
   async getDashboard(organizationId: string, branchCode: string) {
     const branch = await this.resolveBranch(organizationId, branchCode);
     await this.seedBranchIfEmpty(branch);
+    await this.ensureDemoHrActivity(branch);
 
     const today = new Date().toISOString().slice(0, 10);
     const employees = await this.loadEmployees(branch.id);
@@ -305,6 +306,7 @@ export class HrService implements OnModuleInit {
     const branch = await this.resolveBranch(organizationId, branchCode);
     await this.seedBranchIfEmpty(branch);
     const targetDate = date?.trim() || new Date().toISOString().slice(0, 10);
+    if (!date?.trim()) await this.ensureTodayAttendance(branch);
     const records = await this.loadAttendance(branch.id, targetDate);
     return { branchCode: branch.code, date: targetDate, records };
   }
@@ -1479,7 +1481,10 @@ export class HrService implements OnModuleInit {
   private async seedDefaultBranch(): Promise<void> {
     const branches = await this.db.select().from(popsBranches).limit(1);
     const branch = branches[0];
-    if (branch) await this.seedBranchIfEmpty(branch);
+    if (branch) {
+      await this.seedBranchIfEmpty(branch);
+      await this.ensureDemoHrActivity(branch);
+    }
   }
 
   private async seedBranchIfEmpty(branch: typeof popsBranches.$inferSelect): Promise<void> {
@@ -1512,9 +1517,33 @@ export class HrService implements OnModuleInit {
       });
     }
 
+    await this.ensureTodayAttendance(branch);
+  }
+
+  /** Fill today's attendance / sample leave / first payroll when a live branch has staff but empty HR activity. */
+  private async ensureDemoHrActivity(branch: typeof popsBranches.$inferSelect): Promise<void> {
+    await this.ensureTodayAttendance(branch);
+    await this.ensureDemoLeave(branch);
+    await this.ensureDemoPayroll(branch);
+  }
+
+  private async ensureTodayAttendance(branch: typeof popsBranches.$inferSelect): Promise<void> {
     const today = new Date().toISOString().slice(0, 10);
-    const employees = await this.loadEmployees(branch.id);
-    const statuses: Array<"present" | "late" | "present" | "present"> = [
+    const employees = (await this.loadEmployees(branch.id)).filter(
+      (e) => e.employmentStatus === "active",
+    );
+    if (employees.length === 0) return;
+
+    const existing = await this.db
+      .select({ employeeId: popsAttendance.employeeId })
+      .from(popsAttendance)
+      .where(
+        and(eq(popsAttendance.branchId, branch.id), eq(popsAttendance.attendanceDate, today)),
+      );
+    const have = new Set(existing.map((r) => r.employeeId));
+    if (have.size >= employees.length) return;
+
+    const statuses: Array<"present" | "late" | "absent" | "present"> = [
       "present",
       "present",
       "late",
@@ -1522,16 +1551,106 @@ export class HrService implements OnModuleInit {
     ];
 
     for (let i = 0; i < employees.length; i++) {
-      const emp = employees[i];
+      const emp = employees[i]!;
+      if (have.has(emp.id)) continue;
+      const status = statuses[i % statuses.length] ?? "present";
       await this.db.insert(popsAttendance).values({
         organizationId: branch.organizationId,
         branchId: branch.id,
         employeeId: emp.id,
         attendanceDate: today,
         shiftLabel: emp.shiftLabel,
-        clockIn: statuses[i] === "late" ? "14:35" : "14:00",
-        status: statuses[i] ?? "present",
+        clockIn: status === "absent" ? null : status === "late" ? "14:35" : "14:00",
+        clockOut: null,
+        status,
+        notes: "Demo attendance seed",
       });
+    }
+  }
+
+  private async ensureDemoLeave(branch: typeof popsBranches.$inferSelect): Promise<void> {
+    const [anyLeave] = await this.db
+      .select({ id: popsLeaveRequests.id })
+      .from(popsLeaveRequests)
+      .where(eq(popsLeaveRequests.branchId, branch.id))
+      .limit(1);
+    if (anyLeave) return;
+
+    const employees = (await this.loadEmployees(branch.id)).filter(
+      (e) => e.employmentStatus === "active",
+    );
+    if (employees.length === 0) return;
+
+    const today = new Date();
+    const pendingEmp = employees[employees.length - 1]!;
+    const approvedEmp = employees[0]!;
+    const iso = (d: Date) => d.toISOString().slice(0, 10);
+    const plusDays = (n: number) => {
+      const d = new Date(today);
+      d.setUTCDate(d.getUTCDate() + n);
+      return d;
+    };
+
+    await this.db.insert(popsLeaveRequests).values([
+      {
+        organizationId: branch.organizationId,
+        branchId: branch.id,
+        employeeId: pendingEmp.id,
+        leaveType: "annual",
+        startDate: iso(plusDays(3)),
+        endDate: iso(plusDays(4)),
+        reason: "Family event — pending approval",
+        status: "pending",
+      },
+      {
+        organizationId: branch.organizationId,
+        branchId: branch.id,
+        employeeId: approvedEmp.id,
+        leaveType: "sick",
+        startDate: iso(plusDays(-2)),
+        endDate: iso(plusDays(-1)),
+        reason: "Medical rest",
+        status: "approved",
+        reviewedBy: "system@platform.local",
+        reviewedAt: new Date(),
+      },
+    ]);
+  }
+
+  private async ensureDemoPayroll(branch: typeof popsBranches.$inferSelect): Promise<void> {
+    const [anyRun] = await this.db
+      .select({ id: popsPayrollRuns.id })
+      .from(popsPayrollRuns)
+      .where(
+        and(
+          eq(popsPayrollRuns.organizationId, branch.organizationId),
+          eq(popsPayrollRuns.branchId, branch.id),
+        ),
+      )
+      .limit(1);
+    if (anyRun) return;
+
+    const employees = (await this.loadEmployees(branch.id)).filter(
+      (e) => e.employmentStatus === "active",
+    );
+    if (employees.length === 0) return;
+
+    const today = new Date();
+    const periodStart = `${today.getUTCFullYear()}-${String(today.getUTCMonth() + 1).padStart(2, "0")}-01`;
+    const periodEnd = today.toISOString().slice(0, 10);
+
+    try {
+      await this.createPayrollRun(branch.organizationId, "system@platform.local", {
+        branchCode: branch.code,
+        periodStart,
+        periodEnd,
+        employees: employees.map((e) => ({ employeeId: e.id })),
+        clientRequestId: `hr-demo-pay-${branch.id.replace(/-/g, "").slice(0, 16)}`,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Demo payroll seed skipped: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 }
