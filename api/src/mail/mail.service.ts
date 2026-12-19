@@ -155,21 +155,46 @@ export class MailService {
     email: string;
     phone: string;
     city: string | null;
+    country?: string | null;
+    address?: string | null;
+    roleTitle?: string | null;
+    restaurantType?: string | null;
+    currentSystem?: string | null;
+    preferredContact?: string | null;
+    branchCount?: number | null;
+    tableCount?: number | null;
+    staffCount?: number | null;
+    interests?: string | null;
+    message?: string | null;
   }): Promise<boolean> {
     const from = this.config.get<string>("MAIL_FROM") ?? "Azra OS <noreply@pops.local>";
     const subject = `New Azra OS demo request — ${opts.restaurantName}`;
-    const text = [
+    const lines = [
       `New Book Demo request`,
       `Name: ${opts.fullName}`,
+      `Role: ${opts.roleTitle ?? "—"}`,
       `Restaurant: ${opts.restaurantName}`,
+      `Type: ${opts.restaurantType ?? "—"}`,
       `Email: ${opts.email}`,
       `Phone: ${opts.phone}`,
+      `Preferred contact: ${opts.preferredContact ?? "—"}`,
       `City: ${opts.city ?? "—"}`,
-    ].join("\n");
+      `Country: ${opts.country ?? "—"}`,
+      `Address: ${opts.address ?? "—"}`,
+      `Branches: ${opts.branchCount ?? "—"}`,
+      `Tables: ${opts.tableCount ?? "—"}`,
+      `Staff: ${opts.staffCount ?? "—"}`,
+      `Current system: ${opts.currentSystem ?? "—"}`,
+      `Interests: ${opts.interests ?? "—"}`,
+      `Message: ${opts.message ?? "—"}`,
+    ];
+    const text = lines.join("\n");
     const html = `
       <p><strong>New Azra OS Book Demo request</strong></p>
-      <p>Name: ${opts.fullName}<br/>Restaurant: ${opts.restaurantName}<br/>
-      Email: ${opts.email}<br/>Phone: ${opts.phone}<br/>City: ${opts.city ?? "—"}</p>
+      <p>${lines
+        .slice(1)
+        .map((line) => line.replace(/</g, "&lt;"))
+        .join("<br/>")}</p>
     `;
     if (!this.transporter) {
       this.logger.log(`[dev] Demo lead alert → ${opts.to} · ${opts.restaurantName}`);
