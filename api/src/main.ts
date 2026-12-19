@@ -27,6 +27,7 @@ function hostedWebCorsPatterns(): RegExp[] {
     /^https:\/\/taqreeb-web(?:-[a-z0-9-]+)?\.vercel\.app$/i,
     /^https:\/\/mobizone-web(?:-[a-z0-9-]+)?\.vercel\.app$/i,
     /^https:\/\/universal-web(?:-[a-z0-9-]+)?\.vercel\.app$/i,
+    /^https:\/\/universal-application-system(?:-[a-z0-9-]+)?\.vercel\.app$/i,
   ];
 }
 

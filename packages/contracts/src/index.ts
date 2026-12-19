@@ -27,6 +27,7 @@ export * from "./factory";
 export * from "./taqreeb";
 export * from "./security";
 export * from "./platform";
+export * from "./demo-signup";
 export * from "./printing";
 export * from "./reports";
 export * from "./tax-authority";

@@ -1276,7 +1276,29 @@ export class PlatformService {
       typeof entries.maintenance_message === "string" && entries.maintenance_message.trim()
         ? entries.maintenance_message.trim()
         : null;
-    return { supportEmail: support, maintenanceMessage: maintenance };
+    const marketingEnabledRaw = entries.azra_marketing_enabled;
+    const marketingEnabled =
+      marketingEnabledRaw === undefined || marketingEnabledRaw === null || marketingEnabledRaw === ""
+        ? true
+        : marketingEnabledRaw === true ||
+          marketingEnabledRaw === "true" ||
+          marketingEnabledRaw === 1 ||
+          marketingEnabledRaw === "1";
+    const marketingPhone =
+      typeof entries.azra_marketing_phone === "string" && entries.azra_marketing_phone.trim()
+        ? entries.azra_marketing_phone.trim()
+        : null;
+    const marketingEmail =
+      typeof entries.azra_marketing_email === "string" && entries.azra_marketing_email.trim()
+        ? entries.azra_marketing_email.trim()
+        : support;
+    return {
+      supportEmail: support,
+      maintenanceMessage: maintenance,
+      marketingEnabled,
+      marketingPhone,
+      marketingEmail,
+    };
   }
 
   async getSettings(): Promise<{ entries: Record<string, unknown> }> {

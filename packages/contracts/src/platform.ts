@@ -569,6 +569,10 @@ export function parseAiLlmProvider(value: unknown): AiLlmProvider {
 export const platformPublicInfoSchema = z.object({
   supportEmail: z.string().nullable(),
   maintenanceMessage: z.string().nullable(),
+  /** Public Azra OS marketing site + Book Demo. Super Admin can turn this off. */
+  marketingEnabled: z.boolean().optional().default(false),
+  marketingPhone: z.string().nullable().optional().default(null),
+  marketingEmail: z.string().nullable().optional().default(null),
 });
 
 export const platformAnalyticsSchema = z.object({

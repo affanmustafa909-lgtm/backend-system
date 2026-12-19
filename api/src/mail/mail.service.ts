@@ -111,4 +111,71 @@ export class MailService {
     await this.transporter.sendMail({ from, to: opts.to, subject, text, html });
     return true;
   }
+
+  async sendDemoAccess(opts: {
+    to: string;
+    fullName: string;
+    restaurantName: string;
+    password: string;
+    loginUrl: string;
+  }): Promise<boolean> {
+    const from = this.config.get<string>("MAIL_FROM") ?? "Azra OS <noreply@pops.local>";
+    const subject = `Your Azra OS demo is ready — ${opts.restaurantName}`;
+    const text = [
+      `Hello ${opts.fullName},`,
+      ``,
+      `Your Azra OS restaurant account for ${opts.restaurantName} is ready.`,
+      `Login email: ${opts.to}`,
+      `Temporary password: ${opts.password}`,
+      `Open: ${opts.loginUrl}`,
+      ``,
+      `Please change this password after you sign in.`,
+      ``,
+      `— Azra OS`,
+    ].join("\n");
+    const html = `
+      <p>Hello ${opts.fullName},</p>
+      <p>Your Azra OS restaurant account for <strong>${opts.restaurantName}</strong> is ready.</p>
+      <p>Login email: <strong>${opts.to}</strong><br/>Temporary password: <strong>${opts.password}</strong></p>
+      <p><a href="${opts.loginUrl}">Open Azra OS</a></p>
+      <p style="color:#666;font-size:12px">Please change this password after you sign in.</p>
+    `;
+    if (!this.transporter) {
+      this.logger.log(`[dev] Demo access email for ${opts.to} · ${opts.restaurantName}`);
+      return false;
+    }
+    await this.transporter.sendMail({ from, to: opts.to, subject, text, html });
+    return true;
+  }
+
+  async sendDemoLeadAlert(opts: {
+    to: string;
+    fullName: string;
+    restaurantName: string;
+    email: string;
+    phone: string;
+    city: string | null;
+  }): Promise<boolean> {
+    const from = this.config.get<string>("MAIL_FROM") ?? "Azra OS <noreply@pops.local>";
+    const subject = `New Azra OS demo request — ${opts.restaurantName}`;
+    const text = [
+      `New Book Demo request`,
+      `Name: ${opts.fullName}`,
+      `Restaurant: ${opts.restaurantName}`,
+      `Email: ${opts.email}`,
+      `Phone: ${opts.phone}`,
+      `City: ${opts.city ?? "—"}`,
+    ].join("\n");
+    const html = `
+      <p><strong>New Azra OS Book Demo request</strong></p>
+      <p>Name: ${opts.fullName}<br/>Restaurant: ${opts.restaurantName}<br/>
+      Email: ${opts.email}<br/>Phone: ${opts.phone}<br/>City: ${opts.city ?? "—"}</p>
+    `;
+    if (!this.transporter) {
+      this.logger.log(`[dev] Demo lead alert → ${opts.to} · ${opts.restaurantName}`);
+      return false;
+    }
+    await this.transporter.sendMail({ from, to: opts.to, subject, text, html });
+    return true;
+  }
 }

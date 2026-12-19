@@ -38,6 +38,28 @@ const RESTAURANT_AI_SCHEMA_FILES = ["ensure_restaurant_ai_tables.sql"];
 
 const STATEMENTS = [
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_set_password text`,
+  `CREATE TABLE IF NOT EXISTS demo_signups (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id uuid REFERENCES organizations(id) ON DELETE SET NULL,
+    user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+    full_name text NOT NULL,
+    restaurant_name text NOT NULL,
+    email text NOT NULL,
+    phone text NOT NULL,
+    city text,
+    branch_count integer,
+    message text,
+    temp_password text,
+    status text NOT NULL DEFAULT 'new',
+    seen_at timestamptz,
+    ip text,
+    user_agent text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS demo_signups_created_idx ON demo_signups (created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS demo_signups_email_idx ON demo_signups (email)`,
+  `CREATE INDEX IF NOT EXISTS demo_signups_seen_idx ON demo_signups (seen_at)`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc text`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled_at timestamptz`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_secret_enc text`,

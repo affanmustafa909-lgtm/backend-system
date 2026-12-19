@@ -33,3 +33,4 @@ export * from "./users";
 export * from "./user-invites";
 export * from "./entity-deletion-backups";
 export * from "./restaurant-ai";
+export * from "./demo-signups";
