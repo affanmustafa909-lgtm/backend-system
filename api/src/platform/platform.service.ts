@@ -1292,12 +1292,19 @@ export class PlatformService {
       typeof entries.azra_marketing_email === "string" && entries.azra_marketing_email.trim()
         ? entries.azra_marketing_email.trim()
         : support;
+    const staffLinksRaw = entries.azra_marketing_staff_links;
+    const marketingStaffLinks =
+      staffLinksRaw === true ||
+      staffLinksRaw === "true" ||
+      staffLinksRaw === 1 ||
+      staffLinksRaw === "1";
     return {
       supportEmail: support,
       maintenanceMessage: maintenance,
       marketingEnabled,
       marketingPhone,
       marketingEmail,
+      marketingStaffLinks,
     };
   }
 

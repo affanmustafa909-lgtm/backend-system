@@ -8,6 +8,7 @@ export const AZRA_MARKETING_SETTINGS_KEYS = {
   enabled: "azra_marketing_enabled",
   phone: "azra_marketing_phone",
   email: "azra_marketing_email",
+  staffLinks: "azra_marketing_staff_links",
 } as const;
 
 export const publicDemoSignupSchema = z.object({
@@ -57,6 +58,7 @@ export const demoSignupListSchema = z.object({
   items: z.array(demoSignupSchema),
   unreadCount: z.number().int().nonnegative(),
   marketingEnabled: z.boolean(),
+  staffLinksEnabled: z.boolean().optional().default(false),
 });
 export type DemoSignupList = z.infer<typeof demoSignupListSchema>;
 

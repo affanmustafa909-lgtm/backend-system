@@ -76,10 +76,16 @@ export class DemoSignupService {
     return asBool(entries[AZRA_MARKETING_SETTINGS_KEYS.enabled], true);
   }
 
+  async isStaffLinksEnabled(): Promise<boolean> {
+    const { entries } = await this.platform.getSettings();
+    return asBool(entries[AZRA_MARKETING_SETTINGS_KEYS.staffLinks], false);
+  }
+
   async getMarketingPublic(): Promise<{
     marketingEnabled: boolean;
     marketingPhone: string | null;
     marketingEmail: string | null;
+    marketingStaffLinks: boolean;
   }> {
     const { entries } = await this.platform.getSettings();
     const support = asText(entries.support_email);
@@ -87,6 +93,7 @@ export class DemoSignupService {
       marketingEnabled: asBool(entries[AZRA_MARKETING_SETTINGS_KEYS.enabled], true),
       marketingPhone: asText(entries[AZRA_MARKETING_SETTINGS_KEYS.phone]),
       marketingEmail: asText(entries[AZRA_MARKETING_SETTINGS_KEYS.email]) ?? support,
+      marketingStaffLinks: asBool(entries[AZRA_MARKETING_SETTINGS_KEYS.staffLinks], false),
     };
   }
 
@@ -204,6 +211,7 @@ export class DemoSignupService {
       items: rows.map((row) => this.toDto(row)),
       unreadCount: unread,
       marketingEnabled: await this.isMarketingEnabled(),
+      staffLinksEnabled: await this.isStaffLinksEnabled(),
     };
   }
 

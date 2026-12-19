@@ -573,6 +573,8 @@ export const platformPublicInfoSchema = z.object({
   marketingEnabled: z.boolean().optional().default(false),
   marketingPhone: z.string().nullable().optional().default(null),
   marketingEmail: z.string().nullable().optional().default(null),
+  /** Show Staff systems / Super Admin links on the public landing. Default off. */
+  marketingStaffLinks: z.boolean().optional().default(false),
 });
 
 export const platformAnalyticsSchema = z.object({
